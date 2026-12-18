@@ -143,6 +143,17 @@
             ],
             "title": "Backend"
           },
+          "build_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Build Id"
+          },
           "data_schema": {
             "anyOf": [
               {
