@@ -1,6 +1,7 @@
 """O52: the served page reports the commit it was built from, and a health check that sees a different
 commit fails instead of accepting a stale build."""
 
+import json
 import os
 import pathlib
 import re
@@ -46,6 +47,12 @@ def test_O52_the_page_reports_the_commit_it_was_built_from(app):
     build = _build_id(app)
     assert build, "the page carries no build-id; a deploy cannot be tied to a commit"
     assert re.fullmatch(r"[0-9a-f]{7,40}", build), f"build-id {build!r} is not a commit"
+
+
+def test_O52_health_reports_the_same_build_id_as_the_page(app):
+    with urllib.request.urlopen(app + "/api/health", timeout=15) as r:
+        data = json.loads(r.read().decode("utf-8"))
+    assert data.get("build_id") == _build_id(app)
 
 
 def test_the_deploy_builds_from_a_frozen_lockfile():

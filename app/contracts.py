@@ -73,6 +73,7 @@ class HealthResponse(Model):
     kokoro: Optional[bool] = None
     tts_cache: Optional[Dict[str, Any]] = None
     data_schema: Optional[Dict[str, Any]] = None  # {repo, store, ok, pending}: Octo schema_version vs schema.SCHEMA_VERSION
+    build_id: Optional[str] = None
 
 
 class WarmResponse(Model):

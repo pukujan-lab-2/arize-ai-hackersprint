@@ -7,6 +7,14 @@ expected=${1:-}; shift
 [ $# -gt 0 ] || { echo "usage: health.sh <expected-commit|\"\"> <url>..." >&2; exit 2; }
 
 build_id() {
+  local from_health
+  from_health=$(curl -fsS -m 10 "$1/api/health" 2>/dev/null \
+    | grep -oE '"build_id"[[:space:]]*:[[:space:]]*"[^"]+"' \
+    | head -1 | cut -d'"' -f4)
+  if [ -n "$from_health" ]; then
+    echo "$from_health"
+    return
+  fi
   curl -fsS -m 10 "$1/" 2>/dev/null \
     | grep -oE '<meta[^>]+name="build-id"[^>]+content="[^"]+"' \
     | grep -oE 'content="[^"]+"' | head -1 | cut -d'"' -f2

@@ -134,6 +134,7 @@ def health():
         "tracing": trace,
         "llm": llmchain.status(),
         "engine": engine.status(),
+        "build_id": _build_id(),
         "sandbox": os.environ.get("DAYTONA_SANDBOX_ID", ""),
     }
 
