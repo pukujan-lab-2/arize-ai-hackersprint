@@ -306,6 +306,7 @@ def retriever(run, question, extra_seeds=None):
             "stages": record.get("stages") or [],
             "graph": {"source": graph_source, "revision": (record.get("graph") or {}).get("revision")},
             "engine": record.get("engine") or {"configured": engine.configured(), "ok": False, "reason": "not reported"},
+            "jurisdiction": detected,
         }
         coverage = _coverage(question, cites, _was_reranked(retrieval))
 
@@ -368,6 +369,7 @@ def retriever(run, question, extra_seeds=None):
         "documents": docs,
         "retrieval": retrieval,
         "coverage": coverage,
+        "jurisdiction": detected,
         "graph_error": gerr,
     }
 
@@ -837,9 +839,19 @@ def _verify_support_llm(checked, answer_provider=""):
             healthy = [p for p in _chain.ordered() if _chain.health().get(p.name, True)]
             # Prefer a different provider/model family than the drafter so a model does not grade itself.
             alt = [p for p in healthy if p.name.lower() not in drafter and p.model.lower() not in drafter]
-            pick = (alt or healthy)[0]
-            text = _chain._stream_once(pick, sys_p, items, 400, None, 20.0)
-            decider = f"{pick.name}/{pick.model}"
+            candidates = alt + [p for p in healthy if p not in alt]
+            last_exc = None
+            for pick in candidates:
+                try:
+                    text = _chain._stream_once(pick, sys_p, items, 400, None, 20.0)
+                    decider = f"{pick.name}/{pick.model}"
+                    break
+                except Exception as exc:
+                    last_exc = exc
+            if not text:
+                if last_exc is not None:
+                    raise last_exc
+                return {"ran": False, "reason": "verifier returned empty text"}
         else:
             text, decider = _llm.complete(sys_p, items, 400)
     except Exception as exc:

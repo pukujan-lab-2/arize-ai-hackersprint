@@ -248,11 +248,14 @@ def _fleet_rerank(question, passages, top_n=24):
             if not results:
                 continue
             scored = []
+            offset = float(os.environ.get("BGE_RERANK_OFFSET", "5.5"))
             for item in results:
                 idx = item.get("index")
                 if isinstance(idx, int) and 0 <= idx < len(subset):
                     row = dict(subset[idx])
-                    row["score"] = float(item.get("relevance_score", row.get("score") or 0.0))
+                    raw = float(item.get("relevance_score", row.get("score") or 0.0))
+                    row["rerank_raw"] = round(raw, 4)
+                    row["score"] = round(raw + offset, 4)
                     row["score_kind"] = "rerank"
                     scored.append(row)
             if scored:

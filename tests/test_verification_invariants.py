@@ -131,3 +131,59 @@ def test_mutant_dropped_citation_from_substantive_claim_is_flagged():
     mutant = GOOD_MEMO.replace("as allowed by state law [1].", "as allowed by state law.")
     uncited = agents.uncited_claims(mutant)
     assert any("permittee may carry" in s for s in uncited)
+
+
+# --- Fleet reranker calibration invariants ------------------------------------------------------
+
+
+def test_fleet_rerank_calibration_keeps_on_point_and_drops_off_topic(monkeypatch):
+    import io
+    import json
+    import urllib.request
+    from app import octo_retriever
+
+    monkeypatch.setenv("OCTO_RERANK_URL", "http://rerank.test/v1")
+    monkeypatch.delenv("BGE_RERANK_OFFSET", raising=False)
+    sample = [
+        {"work_id": "w-exact", "case_name": "Exact statute", "text": "Colorado concealed handgun permit"},
+        {"work_id": "w-secondary", "case_name": "Related statute", "text": "Handgun permit renewal requirements"},
+        {"work_id": "w-weak", "case_name": "Weak federal ref", "text": "Federal dealer form"},
+        {"work_id": "w-off", "case_name": "Water rights", "text": "Administration of waters"},
+    ]
+    payload = {
+        "results": [
+            {"index": 0, "relevance_score": -1.73},
+            {"index": 1, "relevance_score": -2.99},
+            {"index": 2, "relevance_score": -5.87},
+            {"index": 3, "relevance_score": -10.5},
+        ]
+    }
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=8: io.BytesIO(json.dumps(payload).encode("utf-8")))
+
+    ranked = octo_retriever._fleet_rerank("can i carry a gun in colorado without a license?", sample)
+    assert ranked is not None
+    by_id = {r["work_id"]: r for r in ranked}
+    assert by_id["w-exact"]["rerank_raw"] == -1.73
+    assert by_id["w-exact"]["score"] >= 1.0
+    assert by_id["w-secondary"]["score"] >= 1.0
+    assert not agents._below_floor(by_id["w-exact"]["score"])
+    assert not agents._below_floor(by_id["w-secondary"]["score"])
+    assert agents._below_floor(by_id["w-weak"]["score"])
+    assert agents._below_floor(by_id["w-off"]["score"])
+    assert by_id["w-exact"]["score_kind"] == "rerank"
+
+    kept = [r for r in ranked if not agents._below_floor(r["score"])]
+    assert agents._coverage("can i carry a gun in colorado without a license?", kept, reranked=True) == "on_point"
+
+    # Off-topic query where every passage scores far below the calibrated threshold yields off_corpus.
+    off_payload = {
+        "results": [
+            {"index": 0, "relevance_score": -10.1},
+            {"index": 1, "relevance_score": -10.8},
+        ]
+    }
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=8: io.BytesIO(json.dumps(off_payload).encode("utf-8")))
+    off_ranked = octo_retriever._fleet_rerank("best chocolate cake recipe", sample[:2])
+    assert off_ranked is not None
+    assert all(agents._below_floor(r["score"]) for r in off_ranked)
+    assert agents._coverage("best chocolate cake recipe", off_ranked, reranked=True) == "off_corpus"
