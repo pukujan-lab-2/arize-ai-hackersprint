@@ -160,3 +160,52 @@ def test_a_sentence_citing_two_authorities_is_checked_against_both_passages():
     claims, unchecked = agents.support_claims("Police need probable cause and should get a warrant where practicable [1][4].", cites)
     assert unchecked == [] and len(claims) == 1
     assert "Probable cause is required." in claims[0]["cited_text"] and "A warrant is preferred" in claims[0]["cited_text"]
+
+
+def test_split_sentences_preserves_legal_abbreviations_bullets_and_skips_headings():
+    memo = (
+        "**Short answer:** No—carrying a concealed handgun in Colorado requires a valid permit [1].\n\n"
+        "### Key authorities\n"
+        '- **C.R.S. § 18-12-214** [3] - "A permit issued pursuant to this part 2 does not authorize a person to carry a concealed handgun onto the real property... of a public elementary, middle, junior high, or high..."\n'
+        '- **Regents of the University of Colorado v. Students for Concealed Carry on Campus, LLC** [6] - criteria "should be consistent throughout the state..."\n\n'
+        "### Caveat\n"
+        "Colorado-only authority; verify current statutes and facts."
+    )
+    sents = agents.split_sentences(memo)
+    assert not any(s.startswith("#") for s in sents)
+    assert any(s.startswith("**C.R.S. § 18-12-214** [3]") and "public elementary" in s for s in sents)
+    assert any("v. Students for Concealed Carry" in s and s.endswith('state..."') for s in sents)
+    assert len(sents) == 4
+
+
+def test_ellipsized_and_bracketed_case_quotes_count_as_verbatim_in_order():
+    passage_214 = (
+        "A permit issued pursuant to this part 2 does not authorize a person to carry a concealed handgun onto the real property, "
+        "or into any improvements erected thereon, of a public elementary, middle, junior high, or high school."
+    )
+    passage_213 = (
+        "18-12-213. Reciprocity. (1) A permit to carry a concealed handgun or a concealed weapon that is issued by a state "
+        "that recognizes the validity of permits issued pursuant to this part 2 shall be valid in this state in all respects."
+    )
+    cites = [
+        {"ref": "[3]", "chunk_id": "c3", "passages": [{"chunk_id": "c3", "text": passage_214}]},
+        {"ref": "[4]", "chunk_id": "c4", "passages": [{"chunk_id": "c4", "text": passage_213}]},
+    ]
+    memo = (
+        "### Key authorities\n"
+        '- **C.R.S. § 18-12-214** [3] - "A permit issued pursuant to this part 2 does not authorize a person to carry a concealed handgun onto the real property... of a public elementary, middle, junior high, or high..."\n'
+        '- **C.R.S. § 18-12-213** [4] - "[a] permit to carry a concealed handgun... issued by a state that recognizes the validity of permits issued pursuant to this part 2 shall be valid in this state..."'
+    )
+    claims, unchecked = agents.support_claims(memo, cites)
+    assert unchecked == []
+    assert len(claims) == 2
+    assert all(c["verbatim"] for c in claims)
+    # Fabricated or out-of-order segments must NOT count as verbatim.
+    assert not agents._quote_is_verbatim(
+        'Statute [3] - "A permit issued pursuant to this part 2... completely invented clause here."',
+        passage_214,
+    )
+    assert not agents._quote_is_verbatim(
+        'Statute [3] - "of a public elementary, middle, junior high, or high... does not authorize a person to carry a concealed handgun."',
+        passage_214,
+    )

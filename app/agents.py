@@ -521,6 +521,71 @@ def _plain(text):
     return " ".join((text or "").translate(_TYPOGRAPHY).split())
 
 
+_ELLIPSIS = re.compile(r"\s*(?:\.\.\.|\u2026)\s*")
+_BRACKETED_CASE = re.compile(r"\[([A-Za-z])\]")
+_HEADING_LINE = re.compile(r"^#+\s+")
+_BULLET_PREFIX = re.compile(r"^[-*\u2022]\s+")
+_MULTI_DOT_ABBREV = re.compile(r"(?:[A-Za-z]\.){2,}$")
+_SINGLE_INITIAL = re.compile(r"^[A-Z]\.$")
+_COMMON_ABBREVS = frozenset(
+    {
+        "v",
+        "vs",
+        "colo",
+        "app",
+        "supp",
+        "dist",
+        "ct",
+        "inc",
+        "corp",
+        "co",
+        "ltd",
+        "llc",
+        "no",
+        "nos",
+        "sec",
+        "art",
+        "ch",
+        "pt",
+        "stat",
+        "rev",
+        "gen",
+        "id",
+        "al",
+        "dr",
+        "mr",
+        "ms",
+        "mrs",
+        "st",
+        "jr",
+        "sr",
+        "jan",
+        "feb",
+        "mar",
+        "apr",
+        "jun",
+        "jul",
+        "aug",
+        "sep",
+        "sept",
+        "oct",
+        "nov",
+        "dec",
+    }
+)
+
+
+def _quote_segments(quote_text):
+    """Split an ellipsized quote into normalized non-trivial segments."""
+    cleaned = _BRACKETED_CASE.sub(r"\1", quote_text or "")
+    out = []
+    for part in _ELLIPSIS.split(cleaned):
+        seg = _plain(part).strip(" ,;:")
+        if len(seg) >= 6:
+            out.append(seg)
+    return out
+
+
 def _cited_span(cite, sentence):
     """The span of the cited passage the claim leans on, and the chunk it comes from.
 
@@ -534,7 +599,8 @@ def _cited_span(cite, sentence):
         passages = [{"chunk_id": cite["chunk_id"], "text": cite.get("passage") or ""}]
     quote = _QUOTE.search(sentence)
     if quote:
-        needle = _plain(quote.group(1))
+        raw_quote = quote.group(1)
+        needle = _plain(raw_quote)
         if needle:
             for p in passages:
                 raw = _plain(p.get("text"))
@@ -542,6 +608,16 @@ def _cited_span(cite, sentence):
                 if at >= 0:
                     start = max(0, at - _CITED_CONTEXT_CHARS)
                     end = min(len(raw), at + len(needle) + _CITED_CONTEXT_CHARS)
+                    return p["chunk_id"], raw[start:end]
+        segs = _quote_segments(raw_quote)
+        if segs:
+            anchor = max(segs, key=len).lower()
+            for p in passages:
+                raw = _plain(p.get("text"))
+                at = raw.lower().find(anchor)
+                if at >= 0:
+                    start = max(0, at - _CITED_CONTEXT_CHARS)
+                    end = min(len(raw), at + len(anchor) + _CITED_CONTEXT_CHARS)
                     return p["chunk_id"], raw[start:end]
     for p in passages:  # no quote in the claim: the passage itself is the cited text, verbatim
         raw = p.get("text") or ""
@@ -553,20 +629,63 @@ def _cited_span(cite, sentence):
 _LEADING_REFS = re.compile(r"^(?:\[\d+\][\s,;]*)+")
 
 
+def _ends_with_abbreviation(prefix):
+    if prefix.endswith("..") or prefix.endswith("\u2026"):
+        return True
+    tok = prefix.rsplit(None, 1)[-1].lstrip("*_([{\"'`\u201c\u2018")
+    if not tok.endswith("."):
+        return False
+    if _MULTI_DOT_ABBREV.search(tok) or _SINGLE_INITIAL.fullmatch(tok):
+        return True
+    return tok[:-1].lower() in _COMMON_ABBREVS
+
+
+def _in_open_quote(prefix):
+    if prefix.count('"') % 2 == 1:
+        return True
+    return prefix.count("\u201c") > prefix.count("\u201d")
+
+
+def _split_line_sentences(line):
+    pieces = []
+    start = 0
+    for m in re.finditer(r"([.!?])(\s+)", line):
+        prefix = line[start : m.end(1)]
+        if _in_open_quote(prefix):
+            continue
+        if m.group(1) == "." and _ends_with_abbreviation(prefix):
+            continue
+        piece = prefix.strip()
+        if piece:
+            pieces.append(piece)
+        start = m.end(2)
+    tail = line[start:].strip()
+    if tail:
+        pieces.append(tail)
+    return pieces
+
+
 def split_sentences(text):
     """Sentences, each keeping the citations written after its full stop ("... exception. [1][4]").
 
-    A citation group that opens a piece belongs to the sentence before it, so it is never a sentence of its
-    own and the sentence it follows is never mistaken for an uncited one.
+    Preserves Markdown line/bullet boundaries, skips pure heading lines, keeps legal abbreviations
+    and ellipses intact, and avoids splitting inside open double quotes.
     """
     out = []
-    for piece in re.split(r"(?<=[.!?])\s+", text or ""):
-        lead = _LEADING_REFS.match(piece) if out else None
-        if lead:
-            out[-1] += " " + lead.group(0).strip()
-            piece = piece[lead.end() :]
-        if piece.strip():
-            out.append(piece)
+    for raw_line in (text or "").splitlines():
+        line = raw_line.strip()
+        if not line or _HEADING_LINE.match(line):
+            continue
+        line = _BULLET_PREFIX.sub("", line).strip()
+        if not line:
+            continue
+        for piece in _split_line_sentences(line):
+            lead = _LEADING_REFS.match(piece) if out else None
+            if lead:
+                out[-1] += " " + lead.group(0).strip()
+                piece = piece[lead.end() :].strip()
+            if piece:
+                out.append(piece)
     return out
 
 
@@ -578,15 +697,36 @@ def uncited_claims(text):
 def _quote_is_verbatim(sentence, cited_text):
     """True when the claim's own quotation appears word for word in the cited passage.
 
-    Such a claim is supported by construction: the passage contains that sentence. Asking the checker
-    about it invites a low score for a claim that is literally the evidence, which is what made 36 of
-    50 claims on the stored runs look unsupported when they were quotations.
+    Also accepts ellipsized quotations (segments separated by '...' or '…') and single-letter
+    bracketed case edits (e.g. '[a]') when every non-trivial segment appears in order in the
+    cited passage.
     """
     quote = _QUOTE.search(sentence)
     if not quote:
         return False
-    needle = _plain(quote.group(1))
-    return bool(needle) and needle in _plain(cited_text)
+    raw_quote = quote.group(1)
+    hay = _plain(cited_text)
+    if "..." not in raw_quote and "\u2026" not in raw_quote:
+        needle = _plain(raw_quote)
+        if not needle:
+            return False
+        if needle in hay:
+            return True
+        if _BRACKETED_CASE.search(raw_quote):
+            adjusted = _plain(_BRACKETED_CASE.sub(r"\1", raw_quote))
+            return bool(adjusted) and adjusted.lower() in hay.lower()
+        return False
+    segs = _quote_segments(raw_quote)
+    if not segs or not (any(len(s) >= 12 for s in segs) or (len(segs) >= 2 and sum(len(s) for s in segs) >= 16)):
+        return False
+    hay_l = hay.lower()
+    pos = 0
+    for seg in segs:
+        idx = hay_l.find(seg.lower(), pos)
+        if idx < 0:
+            return False
+        pos = idx + len(seg)
+    return True
 
 
 _CLAIM_LEAD = re.compile(r"^\W*(?:short answer|bottom line)\s*:\s*", re.I)
@@ -606,7 +746,7 @@ def support_claims(text, cites):
     """One claim per cited sentence: the sentence, the span it cites, and the chunk that span lives in."""
     by_ref = {c["ref"]: c for c in cites if c.get("ref")}
     claims, unchecked = [], []
-    for sentence in split_sentences(" ".join((text or "").split())):
+    for sentence in split_sentences(text):
         refs = re.findall(r"\[\d+\]", sentence)
         if not refs:
             continue

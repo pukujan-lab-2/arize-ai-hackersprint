@@ -24,3 +24,5 @@ updates:
     ignore:
       - dependency-name: "actions/checkout"
       - dependency-name: "actions/setup-python"
+      # OIO manages its caller workflows by content hash; keep Dependabot from drifting the pin.
+      - dependency-name: "Pukujan/agent-stack-train"
