@@ -96,6 +96,173 @@ def _is_engine(source):
     return str(source or "").startswith("engine:")
 
 
+def _is_primary(source):
+    s = str(source or "")
+    return s.startswith("engine:") or s.startswith("octo-hybrid")
+
+
+def _retrieval_mode():
+    return (os.environ.get("RETRIEVAL_MODE") or "auto").strip().lower()
+
+
+_AUTHORITY_BOOST = {
+    "statute": 0.12,
+    "regulation": 0.12,
+    "supreme_court": 0.08,
+    "appellate": 0.04,
+    "trial": 0.0,
+    "other": 0.0,
+}
+
+_SCOPED_SQL = (
+    "SELECT c.chunk_id, e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
+    "w.jurisdiction, w.authority_level, w.node_type, c.char_start, c.char_end, "
+    "ts_rank_cd(c.tsv, q) AS score, left(c.body, 1100) AS body "
+    "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) JOIN legal_graph.work w ON w.work_id = e.work_id, "
+    "websearch_to_tsquery('english', $1) q WHERE c.tsv @@ q"
+)
+
+_TRUTH_EDGES_SQL = (
+    "SELECT src_work, dst_work, edge_type, props FROM legal_graph.edge "
+    "WHERE upper_inf(sys_time) AND edge_type IN ('OVERRULES','SUPERSEDES','EXCEPTION_IN','CONTRADICTS') "
+    "AND (src_work = ANY($1) OR dst_work = ANY($1)) LIMIT 60"
+)
+
+
+def _octo_sql(sql, params=None, timeout=8):
+    key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
+    if not key or os.environ.get("OCTO_MODE") == "snapshot":
+        return None
+    body = {"sql": sql, "rowLimit": 60}
+    if params is not None:
+        body["params"] = params
+    req = urllib.request.Request(
+        f"{BASE}/workspaces/{WS}/query",
+        data=json.dumps(body, ensure_ascii=True).encode(),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "legal-graph/0.2"},
+    )
+    return json.load(urllib.request.urlopen(req, timeout=timeout))["rows"]
+
+
+def _truth_warnings(work_ids):
+    if not work_ids:
+        return {}
+    try:
+        rows = _octo_sql(_TRUTH_EDGES_SQL, [work_ids], timeout=4) or []
+    except Exception:
+        return {}
+    out: dict[str, list[dict]] = {}
+    for r in rows:
+        edge = {"edge_type": r["edge_type"], "src_work": r["src_work"], "dst_work": r["dst_work"], "props": r.get("props") or {}}
+        out.setdefault(r["src_work"], []).append(edge)
+        out.setdefault(r["dst_work"], []).append(edge)
+    return out
+
+
+def _live_scoped(question, jurisdiction_scope=None):
+    """Precision-first AND -> OR Octo full-text search with optional jurisdiction filtering and truth warnings."""
+    key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
+    if not key or os.environ.get("OCTO_MODE") == "snapshot":
+        return None
+    if _live_ok["ok"] is False and time.time() - _live_ok["t"] < 300:
+        return None
+    terms = _terms(question)
+    if not terms:
+        return []
+    queries = [" ".join(terms)]
+    if len(terms) > 1:
+        queries.append(" OR ".join(terms))
+    rows = []
+    try:
+        for qtext in queries:
+            if jurisdiction_scope:
+                sql = _SCOPED_SQL + " AND (w.jurisdiction = ANY($2) OR w.jurisdiction IS NULL) ORDER BY score DESC LIMIT 40"
+                batch = _octo_sql(sql, [qtext, jurisdiction_scope], timeout=8) or []
+            else:
+                sql = _SCOPED_SQL + " ORDER BY score DESC LIMIT 40"
+                batch = _octo_sql(sql, [qtext], timeout=8) or []
+            seen_ids = {r["chunk_id"] for r in rows}
+            rows.extend(r for r in batch if r["chunk_id"] not in seen_ids)
+            if len(rows) >= 5:
+                break
+        _live_ok.update(ok=True, t=time.time())
+    except Exception:
+        _live_ok.update(ok=False, t=time.time())
+        return None
+    if not rows:
+        return []
+    target_jur = jurisdiction_scope[0] if jurisdiction_scope else None
+    out = []
+    for r in rows:
+        ext = r.get("ext_ids") or {}
+        base_score = float(r.get("score") or 0.0)
+        boost = _AUTHORITY_BOOST.get(str(r.get("authority_level") or ""), 0.0)
+        if target_jur and r.get("jurisdiction") == target_jur:
+            boost += 0.06
+        out.append(
+            {
+                "chunk_id": r["chunk_id"],
+                "work_id": r["work_id"],
+                "case_name": r.get("case_name") or r["work_id"],
+                "court": r.get("court_id") or "",
+                "date": (r.get("decided_on") or "")[:10],
+                "url": ext.get("html") or "",
+                "jurisdiction": r.get("jurisdiction"),
+                "authority_level": r.get("authority_level"),
+                "node_type": r.get("node_type"),
+                "char_start": r.get("char_start"),
+                "char_end": r.get("char_end"),
+                "score": round(base_score + boost, 6),
+                "bm25": round(base_score, 6),
+                "text": r["body"],
+            }
+        )
+    out.sort(key=lambda item: item["score"], reverse=True)
+    # Deduplicate by work_id first (keeping best passage per authority), attach truth warnings.
+    seen_w, uniq = set(), []
+    for p in out:
+        if p["work_id"] not in seen_w:
+            seen_w.add(p["work_id"])
+            uniq.append(p)
+    warnings = _truth_warnings([p["work_id"] for p in uniq[:12]])
+    for p in uniq:
+        if p["work_id"] in warnings:
+            p["truth_warnings"] = warnings[p["work_id"]]
+    return uniq
+
+
+def _fleet_rerank(question, passages, top_n=24):
+    """Optional failover rerank via existing dual-host llama-swap `bge-reranker` (zero VPS RAM)."""
+    raw_urls = (os.environ.get("OCTO_RERANK_URL") or "").strip()
+    if not raw_urls or not passages:
+        return None
+    subset = passages[:top_n]
+    docs = [f"{p.get('case_name') or p.get('work_id')}\n{(p.get('text') or '')[:900]}" for p in subset]
+    payload = json.dumps({"model": "bge-reranker", "query": question, "documents": docs}).encode("utf-8")
+    for base in [u.strip().rstrip("/") for u in raw_urls.split(",") if u.strip()]:
+        url = base + "/rerank"
+        req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "precedent/1"}, method="POST")
+        try:
+            data = json.load(urllib.request.urlopen(req, timeout=8))
+            results = data.get("results") or []
+            if not results:
+                continue
+            scored = []
+            for item in results:
+                idx = item.get("index")
+                if isinstance(idx, int) and 0 <= idx < len(subset):
+                    row = dict(subset[idx])
+                    row["score"] = float(item.get("relevance_score", row.get("score") or 0.0))
+                    row["score_kind"] = "rerank"
+                    scored.append(row)
+            if scored:
+                scored.sort(key=lambda r: r["score"], reverse=True)
+                return scored
+        except Exception:
+            continue
+    return None
+
+
 def _cache_get(h):
     f = CACHE / f"{h}.json"
     if f.exists():
@@ -103,13 +270,13 @@ def _cache_get(h):
             d = json.loads(f.read_text())
         except Exception:
             d = {}
-        fresh = _is_engine(d.get("source")) or time.time() - float(d.get("cached_at") or f.stat().st_mtime) < FALLBACK_TTL_S
+        fresh = _is_primary(d.get("source")) or time.time() - float(d.get("cached_at") or f.stat().st_mtime) < FALLBACK_TTL_S
         if d.get("passages") and fresh:
             octocache.link("retrieval", h, True)
             return d
     for r in octocache.query("SELECT source, passages FROM retrieval WHERE key = $1", [h]):
         ps = loads(r.get("passages")) or []
-        if ps and _is_engine(r.get("source")):  # older rows may hold a fallback answer; never reuse those
+        if ps and _is_primary(r.get("source")):  # older rows may hold a fallback answer; never reuse those
             d = {"passages": ps, "source": r["source"]}
             f.write_text(json.dumps(d))  # sync back to the local layer
             octocache.link("retrieval", h, True)
@@ -119,7 +286,7 @@ def _cache_get(h):
 
 def _cache_put(h, question, source, passages, retrieval=None):
     (CACHE / f"{h}.json").write_text(json.dumps({"passages": passages, "source": source, "retrieval": retrieval, "cached_at": time.time()}))
-    if not _is_engine(source):
+    if not _is_primary(source):
         return  # a fallback answer stays in the short-lived local layer only
     octocache.write(
         "INSERT INTO retrieval(key, query, source, passages, n, run_id, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (key) DO NOTHING",
@@ -254,16 +421,59 @@ def _backup(h, question, k, engine_error, waking):
     return None
 
 
-def search(question, k=12):
-    """Returns (passages, source). Source: `engine:<stages>` | 'octo-live' | 'octo-snapshot' | None."""
+def _octo_hybrid_search(h, question, k, jurisdiction_scope):
+    from app import stats
+
+    res = _live_scoped(question, jurisdiction_scope)
+    if res is None:
+        return None
+    if not res:
+        record = {
+            "source": "octo-hybrid",
+            "stages": [{"name": "bm25", "skipped": False}],
+            "graph": {"source": "octo-truth-edges", "revision": None},
+            "engine": {"configured": False, "ok": True, "reason": "always-on octo retrieval mode"},
+        }
+        _local.record = record
+        return [], "octo-hybrid"
+    t0 = time.time()
+    reranked = _fleet_rerank(question, res)
+    stages = [{"name": "bm25", "skipped": False}]
+    if reranked:
+        res = reranked
+        source = "octo-hybrid+rerank"
+        stages.append({"name": "rerank", "duration_ms": round((time.time() - t0) * 1000, 1), "skipped": False})
+    else:
+        source = "octo-hybrid"
+        stages.append({"name": "rerank", "skipped": True})
+    record = {
+        "source": source,
+        "stages": stages,
+        "graph": {"source": "octo-truth-edges", "revision": None},
+        "engine": {"configured": False, "ok": True, "reason": "always-on octo retrieval mode"},
+    }
+    _cache_put(h, question, source, res, record)
+    stats.bump("octo_live")
+    stats.put("octo_last_source", source)
+    _local.record = record
+    return res[:k], source
+
+
+def search(question, k=12, jurisdiction_scope=None):
+    """Returns (passages, source). Source: `engine:<stages>` | 'octo-hybrid[+rerank]' | 'octo-live' | 'octo-snapshot' | None."""
     from app import stats
 
     _local.record = None
-    h = hashlib.sha256(question.strip().lower().encode()).hexdigest()[:24]
+    mode = _retrieval_mode()
+    scope_key = ",".join(sorted(jurisdiction_scope)) if jurisdiction_scope else ""
+    key_input = question.strip().lower() + (f"|{scope_key}" if scope_key else "")
+    h = hashlib.sha256(key_input.encode()).hexdigest()[:24]
     stats.bump("octo_searches")
     d = _cache_get(h)
-    if d and not _is_engine(d.get("source")) and engine.configured() and engine.awake():
+    if d and not _is_primary(d.get("source")) and engine.configured() and engine.awake():
         d = None  # the engine is up now: a cached backup answer must not stand in for the full search
+    if d and mode == "octo" and _is_engine(d.get("source")):
+        d = None  # explicit octo mode stays on the always-on Octo index
     if d:
         stats.bump("octo_cache_hits")
         source = d["source"] + " (cached)"
@@ -273,18 +483,31 @@ def search(question, k=12):
         record["cached"] = True
         _local.record = record
         return d["passages"][:k], source
+    if mode == "octo":
+        hybrid = _octo_hybrid_search(h, question, k, jurisdiction_scope)
+        if hybrid is not None:
+            return hybrid
+        quick = _backup(h, question, k, "octo mode fallback", False)
+        if quick:
+            return quick
+        _local.record = _fallback_record(None, "no retrieval path answered", False)
+        return [], None
     engine_error, waking = None, False
+    auto_warm = os.environ.get("ENGINE_AUTO_WARM", "1") != "0"
     asleep = engine.configured() and engine.sleeping()
     if asleep:
-        # A sleeping engine takes a minute or two to load, and the first question used to wait for all of it.
-        # Start it loading and answer from the backup search now; with no backup result, fall through and wait.
-        engine.warm()
-        engine_error, waking = engine.WAKING_REASON, True
-        stats.put("octo_last_source", "engine waking")
+        if auto_warm:
+            # A sleeping engine takes a minute or two to load, and the first question used to wait for all of it.
+            # Start it loading and answer from the backup search now; with no backup result, fall through and wait.
+            engine.warm()
+            engine_error, waking = engine.WAKING_REASON, True
+            stats.put("octo_last_source", "engine waking")
+        else:
+            engine_error, waking = "engine asleep (auto-warm disabled)", False
         quick = _backup(h, question, k, engine_error, waking)
         if quick:
             return quick
-    if engine.configured():
+    if engine.configured() and (auto_warm or not asleep):
         try:
             doc = engine.retrieve(question, k=k)
         except engine.EngineError as failure:

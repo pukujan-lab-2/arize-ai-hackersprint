@@ -141,7 +141,7 @@ def _cite(nid, passage, node, ref):
         "path": [nid],
         "seed": True,
     }
-    for key in ("score_kind", "rrf", "bm25", "dense", "provenance", "rank", "cap_id"):
+    for key in ("score_kind", "rrf", "bm25", "dense", "provenance", "rank", "cap_id", "jurisdiction", "authority_level", "truth_warnings"):
         if passage.get(key) is not None:
             cite[key] = passage[key]
     if passage.get("text"):
@@ -165,13 +165,43 @@ def retriever(run, question, extra_seeds=None):
     A = "retriever"
     run.claim(A, "engine retrieval")
     with tracing.span("retriever", question=question) as _sp:
+        from app import jurisdiction as _jur
         from app import octo_retriever
+
+        detected = _jur.detect(question)
+        loaded = _jur.loaded_jurisdictions()
+        if not _jur.is_covered(detected, loaded):
+            note_msg = f"jurisdiction {detected['label']} not yet loaded"
+            run.event(A, "passages", note_msg, source="jurisdiction-gate", jurisdiction=detected["jurisdiction"])
+            run.release(A, handoff_to="answer", summary=note_msg)
+            return {
+                "citations": [],
+                "edges": [],
+                "seeds": [],
+                "passage_source": "jurisdiction-gate",
+                "documents": [],
+                "retrieval": {
+                    "source": "jurisdiction-gate",
+                    "stages": [],
+                    "graph": {"source": "none", "revision": None},
+                    "engine": {"configured": engine.configured(), "ok": True, "reason": note_msg},
+                    "jurisdiction": detected,
+                },
+                "coverage": "unloaded_jurisdiction",
+                "jurisdiction": detected,
+                "loaded_jurisdictions": loaded,
+                "graph_error": None,
+            }
 
         g, gerr = _graph_or_none()
         passages, psrc = [], None
         if os.environ.get("USE_OCTO", "1") == "1":
             try:
-                passages, psrc = octo_retriever.search(expand_query(question))
+                expanded = expand_query(question)
+                if detected.get("scope"):
+                    passages, psrc = octo_retriever.search(expanded, jurisdiction_scope=detected["scope"])
+                else:
+                    passages, psrc = octo_retriever.search(expanded)
             except Exception as e:
                 run.event(A, "retrieval_error", f"retrieval failed: {type(e).__name__}: {str(e)[:200]}")
         record = octo_retriever.last_retrieval() or {
@@ -446,11 +476,16 @@ def answer(run, question, ret, prior=None):
         cites = ret["citations"]
         ctx = "\n".join(
             f"{c['ref']} {c['title']} ({c.get('type') or 'authority'}, {c.get('court') or 'court not recorded'} {c.get('date') or ''})"
+            + (
+                f"\n   warning: {', '.join(w.get('edge_type', '') + ' ' + w.get('dst_work', '') for w in c['truth_warnings'][:3])}"
+                if c.get("truth_warnings")
+                else ""
+            )
             + (f"\n   passage: {_clip(c['passage'], 350)}" if c.get("passage") else "")
             for c in cites
         )
         sys_p = (
-            "You are a legal research associate writing a brief internal research memo for attorneys. Professional memo tone; state holdings precisely and note jurisdiction. Use ONLY the numbered authorities given; cite them as [n]; never cite anything else. "
+            "You are a legal research associate writing a brief internal research memo for attorneys. Professional memo tone; state holdings precisely and note the exact jurisdiction (federal, state, or both). Use ONLY the numbered authorities given; cite them as [n]; never cite anything else. "
             "Reply in short Markdown, <=150 words, exactly this shape:\n**Short answer:** one or two sentences with [n] cites.\n\n"
             "### Key authorities\n- **Case or statute name** [n] - \"one short quote from its passage\"\n(3-4 bullets)\n\n"
             "### Caveat\nOne sentence on limits (jurisdiction, facts, verify)."
@@ -781,8 +816,62 @@ def support_claims(text, cites):
     return claims, unchecked
 
 
-def _support(text, cites):
-    """Ask the engine's checker whether the cited passages support each claim. Never a pass by default."""
+def _verify_support_llm(checked, answer_provider=""):
+    """Cross-family LLM claim verifier used when `RETRIEVAL_MODE=octo` or the heavy engine is asleep."""
+    if os.environ.get("LLM_MODE") == "fake":
+        return {"ran": False, "reason": "fake mode"}
+    from app import llm as _llm
+    from app import llmchain as _chain
+
+    drafter = str(answer_provider or "").lower()
+    sys_p = (
+        "You are a strict legal citation verifier. For each numbered claim, check whether the cited passage "
+        "actually supports it without overstating or inventing rules. Reply ONLY with JSON: "
+        '{"claims": [{"index": 0, "verdict": "SUPPORTED|UNSUPPORTED|UNKNOWN", "confidence": 0.0, "reason": "<=20 words"}]}'
+    )
+    items = "\n\n".join(f'Claim {i}: {c["text"]}\nCited passage {i}: {c["cited_text"][:1500]}' for i, c in enumerate(checked))
+    t0 = time.time()
+    text, decider = "", "cross-family-llm"
+    try:
+        if _chain.configured():
+            healthy = [p for p in _chain.ordered() if _chain.health().get(p.name, True)]
+            # Prefer a different provider/model family than the drafter so a model does not grade itself.
+            alt = [p for p in healthy if p.name.lower() not in drafter and p.model.lower() not in drafter]
+            pick = (alt or healthy)[0]
+            text = _chain._stream_once(pick, sys_p, items, 400, None, 20.0)
+            decider = f"{pick.name}/{pick.model}"
+        else:
+            text, decider = _llm.complete(sys_p, items, 400)
+    except Exception as exc:
+        return {"ran": False, "reason": f"verifier error: {type(exc).__name__}"}
+    match = re.search(r"\{.*\}", text or "", re.S)
+    if not match:
+        return {"ran": False, "reason": "verifier returned non-JSON"}
+    try:
+        parsed = json.loads(match.group(0)).get("claims") or []
+    except Exception:
+        return {"ran": False, "reason": "verifier JSON invalid"}
+    if not parsed:
+        return {"ran": False, "reason": "verifier returned no claims"}
+    confs = [float(item.get("confidence", 0.0)) for item in parsed if isinstance(item.get("confidence"), (int, float))]
+    min_conf = min(confs) if confs else 0.0
+    abstain = any(str(item.get("verdict") or "").upper() != "SUPPORTED" for item in parsed) or min_conf < engine.CHECK_THRESHOLD
+    return {
+        "ran": True,
+        "abstain": abstain,
+        "answer_confidence": round(min_conf, 4),
+        "threshold": engine.CHECK_THRESHOLD,
+        "unverified_quotes": [item.get("reason") for item in parsed if str(item.get("verdict") or "").upper() != "SUPPORTED" and item.get("reason")],
+        "quotes": parsed,
+        "decider": decider,
+        "scorer": "cross-family-llm",
+        "latency_ms": round((time.time() - t0) * 1000, 1),
+        "aggregation": "min",
+    }
+
+
+def _support(text, cites, answer_provider=""):
+    """Ask the engine's checker (or cross-family LLM when engine is off/asleep) whether passages support each claim."""
     claims, unchecked = support_claims(text, cites)
     checked = [claim for claim in claims if not claim.get("verbatim")]
     support = {
@@ -799,6 +888,11 @@ def _support(text, cites):
     if not checked:
         # Every claim quotes its own cited passage word for word, so there is nothing to judge.
         support.update(ran=True, abstain=False, answer_confidence=1.0, reason="every claim is a verbatim quotation")
+        return support
+    mode = (os.environ.get("RETRIEVAL_MODE") or "auto").strip().lower()
+    avoid_wake = mode == "octo" or (os.environ.get("ENGINE_AUTO_WARM", "1") == "0" and engine.configured() and engine.sleeping())
+    if avoid_wake:
+        support.update(_verify_support_llm(checked, answer_provider))
         return support
     try:
         result = engine.check([{"text": claim["text"], "cited_text": claim["cited_text"]} for claim in checked])
@@ -825,7 +919,7 @@ def _support(text, cites):
 def safeguard(run, question, ret, ans):
     A = "safeguard"
     run.claim(A, "eval + citation guard")
-    if ans.get("text") == NO_AUTHORITY:
+    if ans.get("text") == NO_AUTHORITY or ans.get("provider") == "scope:unloaded-jurisdiction":
         # An honest "no authority on point" makes no claim to verify and cites nothing: it is not a failed check.
         with tracing.span("safeguard") as _sp:
             tracing.oi(
@@ -876,7 +970,7 @@ def safeguard(run, question, ret, ans):
             f1, f2, f3 = ex.submit(check_refs), ex.submit(check_named), ex.submit(check_claims)
             (used, bad), unknown, unsupported = f1.result(), f2.result(), f3.result()
         regex_pass = not bad and not unknown and bool(used)
-        support = _support(text, cites)
+        support = _support(text, cites, ans.get("provider", ""))
         passed = regex_pass and bool(support.get("ran")) and not support.get("abstain")
         run.event(
             A,
@@ -1032,12 +1126,21 @@ def _run_pipeline(question, run_id, prev=None):
         run.event("planner", "rewrite", f"follow-up rewritten to standalone query: {query[:160]}", question=query)
     run.release("planner", handoff_to="retriever", summary="dispatched retriever")
     g, _gerr = _graph_or_none()
-    if _gerr and not engine.configured():
+    if _gerr and not engine.configured() and (os.environ.get("RETRIEVAL_MODE") or "auto").strip().lower() != "octo":
         return _graph_unavailable(run, question, session, prev, t0, _gerr)
     with tracing.span("pipeline", question=question) as _sp:
         ret = retriever(run, query, extra)
         if ret["coverage"] == "on_point":
             ans = answer(run, question, ret, prior)
+        elif ret["coverage"] == "unloaded_jurisdiction":
+            from app import jurisdiction as _jur
+
+            text = _jur.coverage_note(ret.get("jurisdiction") or {}, ret.get("loaded_jurisdictions") or {})
+            ret["citations"], ret["edges"] = [], []
+            run.claim("answer", "scope answer")
+            run.event("answer", "scope", f"jurisdiction not yet loaded: {(ret.get('jurisdiction') or {}).get('label')}")
+            run.release("answer", handoff_to="safeguard", summary="jurisdiction not loaded")
+            ans = {"text": text, "provider": "scope:unloaded-jurisdiction"}
         else:
             # Nothing addresses the question: say so, and do not dress the unrelated authorities as the answer.
             path = ret.get("retrieval") or {}
