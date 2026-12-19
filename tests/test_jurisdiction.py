@@ -1,0 +1,91 @@
+"""Unit tests for multi-jurisdiction routing, honest unloaded-state refusals, and eCFR XML parsing."""
+
+import pathlib
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "tools"))
+
+from app import agents, jurisdiction  # noqa: E402
+import ingest_ecfr  # noqa: E402
+
+SAMPLE_ECFR_XML = """<?xml version="1.0" encoding="UTF-8"?>
+<DLPSTEXTCLASS>
+  <DIV5 N="478" TYPE="PART">
+    <HEAD>PART 478—COMMERCE IN FIREARMS AND AMMUNITION</HEAD>
+    <DIV8 N="478.124" TYPE="SECTION">
+      <HEAD>§ 478.124 Firearms transaction record.</HEAD>
+      <P>(a) A licensed importer, licensed manufacturer, or licensed dealer shall not sell or otherwise dispose of any firearm to any person, other than another licensee, unless the licensee records the transaction on a firearms transaction record, Form 4473.</P>
+      <P>(b) The licensee shall retain each Form 4473 in alphabetical or chronological order.</P>
+    </DIV8>
+  </DIV5>
+</DLPSTEXTCLASS>
+"""
+
+
+@pytest.mark.parametrize(
+    "question,expected_code,expected_explicit",
+    [
+        ("Can I carry a gun in Colorado without a license?", "us-co", True),
+        ("What does C.R.S. § 18-12-204 require?", "us-co", True),
+        ("What are the homestead rules in Florida?", "us-fl", True),
+        ("Can police search my car in New York without a warrant?", "us-ny", True),
+        ("What are the federal requirements under 27 CFR Part 478?", "us", True),
+        ("How did SCOTUS rule on qualified immunity?", "us", True),
+        ("When can police search me in or ok to do it?", None, False),
+        ("Is it ok if a friend holds my id or de facto property?", None, False),
+    ],
+)
+def test_detect_jurisdiction_and_avoid_two_letter_false_positives(question, expected_code, expected_explicit):
+    got = jurisdiction.detect(question)
+    assert got["jurisdiction"] == expected_code
+    assert got["explicit"] is expected_explicit
+
+
+def test_scope_for_includes_state_federal_and_circuit():
+    assert jurisdiction.scope_for("us-co") == ["us-co", "us", "us-fed-10"]
+    assert jurisdiction.scope_for("us-ny") == ["us-ny", "us", "us-fed-2"]
+    assert "us" in jurisdiction.scope_for("us")
+    assert "us-fed-10" in jurisdiction.scope_for("us")
+
+
+def test_is_covered_refuses_only_explicit_unloaded_jurisdiction():
+    loaded = {"us-co": 40907, "us": 1677, "us-fed-10": 125}
+    assert jurisdiction.is_covered(jurisdiction.detect("gun carry in Colorado"), loaded) is True
+    assert jurisdiction.is_covered(jurisdiction.detect("27 CFR Part 478"), loaded) is True
+    assert jurisdiction.is_covered(jurisdiction.detect("search warrant rules"), loaded) is True
+    assert jurisdiction.is_covered(jurisdiction.detect("homestead exemption in Florida"), loaded) is False
+
+
+def test_unloaded_jurisdiction_refusal_passes_safeguard(monkeypatch, tmp_path):
+    from app import coord
+
+    monkeypatch.setenv("RETRIEVAL_MODE", "octo")
+    monkeypatch.setattr(jurisdiction, "loaded_jurisdictions", lambda: {"us-co": 40907, "us": 1677})
+    monkeypatch.setattr(coord, "ROOT", tmp_path)
+    monkeypatch.setattr(coord, "CLAIM", tmp_path / ".coord" / "assignment.json")
+    res = agents.run_pipeline("What is the homestead exemption in Florida?", run_id="test-fl-refusal")
+    assert res["coverage"] == "unloaded_jurisdiction"
+    assert res["provider"] == "scope:unloaded-jurisdiction"
+    assert res["safeguard"]["pass"] is True
+    assert "Florida" in res["answer"]
+    assert "Colorado" in res["answer"]
+
+
+def test_parse_ecfr_xml_preserves_hierarchy_spans_and_aliases():
+    records = ingest_ecfr.parse_ecfr_xml(SAMPLE_ECFR_XML, 27, "478", "2026-12-17")
+    assert len(records) == 1
+    rec = records[0]
+    assert rec["work_id"] == "27 C.F.R. § 478.124"
+    assert rec["node_type"] == "node:regulation"
+    assert rec["jurisdiction"] == "us"
+    assert rec["authority_level"] == "regulation"
+    assert rec["parent_work_id"] == "27 C.F.R. Part 478"
+    assert rec["valid_date"] == "2026-12-17"
+    assert "27 CFR 478.124" in rec["aliases"]
+    assert len(rec["chunks"]) == 1
+    ch = rec["chunks"][0]
+    assert "Form 4473" in ch["body"]
+    assert ch["char_end"] - ch["char_start"] == len(ch["body"])
