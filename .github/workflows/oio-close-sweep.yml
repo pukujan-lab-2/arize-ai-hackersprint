@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   sweep:
-    uses: Pukujan/agent-stack-train/.github/workflows/close-sweep.yml@496bf33e0a8327345a8e3ba19e3dc40eae47164a
+    uses: Pukujan/agent-stack-train/.github/workflows/close-sweep.yml@54c8ac62f0011e13b23246c1cc11a3cdab0d45b7
     with:
       oio_ref: 496bf33e0a8327345a8e3ba19e3dc40eae47164a
       runs_on: ${{ vars.OIO_RUNS_ON || '"ubuntu-latest"' }}
