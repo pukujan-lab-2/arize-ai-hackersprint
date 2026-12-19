@@ -117,10 +117,29 @@ _AUTHORITY_BOOST = {
 _SCOPED_SQL = (
     "SELECT c.chunk_id, e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
     "w.jurisdiction, w.authority_level, w.node_type, c.char_start, c.char_end, "
-    "ts_rank_cd(c.tsv, q) AS score, left(c.body, 1100) AS body "
+    "ts_rank(c.tsv, q) AS score, left(c.body, 1100) AS body "
     "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) JOIN legal_graph.work w ON w.work_id = e.work_id, "
     "websearch_to_tsquery('english', $1) q WHERE c.tsv @@ q"
 )
+
+# High-frequency structural/legal words that blow up full-text OR scans when jurisdiction is already filtered in SQL.
+_FTS_NOISE = frozenset("federal state states part section sections rule rules requirement requirements code statute statutes cfr usc crs".split())
+
+
+def _fts_terms(question, jurisdiction_scope=None):
+    """Deduplicated content terms stripped of structural noise and state names already enforced by jurisdiction_scope."""
+    raw = list(dict.fromkeys(_terms(question)))
+    drop = set(_FTS_NOISE)
+    if jurisdiction_scope:
+        from app.jurisdiction import STATE_CODES
+
+        for code in jurisdiction_scope:
+            label = STATE_CODES.get(str(code))
+            if label:
+                drop.update(re.findall(r"[a-z0-9]+", label.lower()))
+    filtered = [t for t in raw if t not in drop]
+    return filtered or raw
+
 
 _TRUTH_EDGES_SQL = (
     "SELECT src_work, dst_work, edge_type, props FROM legal_graph.edge "
@@ -164,28 +183,33 @@ def _live_scoped(question, jurisdiction_scope=None):
     key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
     if not key or os.environ.get("OCTO_MODE") == "snapshot":
         return None
-    if _live_ok["ok"] is False and time.time() - _live_ok["t"] < 300:
+    if _live_ok["ok"] is False and time.time() - _live_ok["t"] < 30:
         return None
-    terms = _terms(question)
+    terms = _fts_terms(question, jurisdiction_scope)
     if not terms:
         return []
-    queries = [" ".join(terms)]
-    if len(terms) > 1:
-        queries.append(" OR ".join(terms))
+    if len(terms) <= 4:
+        queries = [" ".join(terms)]
+        if len(terms) > 1:
+            queries.append(" OR ".join(terms))
+    else:
+        queries = [" OR ".join(terms)]
     rows = []
     try:
         for qtext in queries:
             if jurisdiction_scope:
                 sql = _SCOPED_SQL + " AND (w.jurisdiction = ANY($2) OR w.jurisdiction IS NULL) ORDER BY score DESC LIMIT 40"
-                batch = _octo_sql(sql, [qtext, jurisdiction_scope], timeout=8) or []
+                batch = _octo_sql(sql, [qtext, jurisdiction_scope], timeout=12) or []
             else:
                 sql = _SCOPED_SQL + " ORDER BY score DESC LIMIT 40"
-                batch = _octo_sql(sql, [qtext], timeout=8) or []
+                batch = _octo_sql(sql, [qtext], timeout=12) or []
             seen_ids = {r["chunk_id"] for r in rows}
             rows.extend(r for r in batch if r["chunk_id"] not in seen_ids)
             if len(rows) >= 5:
                 break
         _live_ok.update(ok=True, t=time.time())
+    except TimeoutError:
+        return None
     except Exception:
         _live_ok.update(ok=False, t=time.time())
         return None

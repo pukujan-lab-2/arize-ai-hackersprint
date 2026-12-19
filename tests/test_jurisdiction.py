@@ -89,3 +89,28 @@ def test_parse_ecfr_xml_preserves_hierarchy_spans_and_aliases():
     ch = rec["chunks"][0]
     assert "Form 4473" in ch["body"]
     assert ch["char_end"] - ch["char_start"] == len(ch["body"])
+
+
+def test_fts_terms_strips_scoped_state_and_noise_words():
+    from app import octo_retriever
+
+    co_terms = octo_retriever._fts_terms(
+        "can i carry a gun in colorado without a gun license? (firearm, concealed handgun, permit)",
+        ["us-co", "us", "us-fed-10"],
+    )
+    assert "colorado" not in co_terms
+    for word in ("carry", "gun", "license", "firearm", "concealed", "handgun", "permit"):
+        assert word in co_terms
+
+    fed_terms = octo_retriever._fts_terms("federal recordkeeping requirements under 27 CFR Part 478", ["us"])
+    for noise in ("federal", "requirements", "cfr", "part"):
+        assert noise not in fed_terms
+    for keep in ("recordkeeping", "478"):
+        assert keep in fed_terms
+
+
+def test_scoped_sql_uses_fast_ts_rank():
+    from app import octo_retriever
+
+    assert "ts_rank(" in octo_retriever._SCOPED_SQL
+    assert "ts_rank_cd(" not in octo_retriever._SCOPED_SQL
