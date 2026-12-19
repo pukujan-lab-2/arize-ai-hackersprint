@@ -14,6 +14,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import re
 import subprocess
 import sys
 import urllib.error
@@ -26,7 +27,29 @@ from packaging.utils import canonicalize_name
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 MAX_AGE_DAYS = 365
 ALLOW = ("MIT", "BSD", "Apache", "ISC", "PSF", "Python Software Foundation", "MPL", "Mozilla Public License 2.0", "Unlicense", "0BSD", "Zlib", "CC0", "HPND")
-DENY = ("GPL", "AGPL", "SSPL", "BUSL", "Business Source", "Commons Clause", "Proprietary", "UNKNOWN", "Elastic License")
+DENY = ("SSPL", "BUSL", "Business Source", "Commons Clause", "Proprietary", "UNKNOWN", "Elastic License")
+DENY_RE = re.compile(r"(?<![a-z])a?gpl|gnu general public license", re.I)
+
+
+def _primary_license(lic: str) -> str:
+    """Return the package's primary license declaration before embedded copyright/vendored notices."""
+    first = (lic or "").splitlines()[0] if (lic or "").strip() else ""
+    primary = first.split("Copyright", 1)[0].strip(" ;,")
+    return primary or (lic or "").strip()
+
+
+def license_problems(rows: list, locked: set) -> list:
+    bad = []
+    for r in rows:
+        if canonicalize_name(r["Name"]) not in locked:
+            continue
+        lic = r.get("License") or "UNKNOWN"
+        primary = _primary_license(lic)
+        denied = bool(DENY_RE.search(primary)) or any(d.lower() in primary.lower() for d in DENY)
+        allowed = any(a.lower() in primary.lower() for a in ALLOW)
+        if denied or not allowed:
+            bad.append(f"{r['Name']} {r.get('Version', '')}: license '{lic}' is not on the allowlist")
+    return bad
 
 
 def _reqs(text: str):
@@ -84,17 +107,6 @@ def maturity(names, fetch, today: datetime.date) -> list:
         if last is None or (today - last).days > MAX_AGE_DAYS:
             problems.append(f"{n}: last release {last or 'never'}, more than {MAX_AGE_DAYS} days ago; pick a maintained package or explain in the PR")
     return problems
-
-
-def license_problems(rows: list, locked: set) -> list:
-    bad = []
-    for r in rows:
-        if canonicalize_name(r["Name"]) not in locked:
-            continue
-        lic = r.get("License") or "UNKNOWN"
-        if any(d.lower() in lic.lower() for d in DENY) or not any(a.lower() in lic.lower() for a in ALLOW):
-            bad.append(f"{r['Name']} {r.get('Version', '')}: license '{lic}' is not on the allowlist")
-    return bad
 
 
 def _pypi(name: str):

@@ -43,6 +43,27 @@ def test_license_allowlist():
     assert sorted(b.split(" ")[0] for b in bad) == ["copyleftpkg", "mysterypkg"]
 
 
+def test_scipy_style_bsd_with_bundled_lgpl_notice_passes():
+    rows = [
+        {
+            "Name": "scipy",
+            "Version": "1.17.1",
+            "License": (
+                "BSD License; Copyright (c) 2001-2002 Enthought, Inc. 2003, SciPy Developers.\n"
+                "Name: libquadmath\n"
+                "License: LGPL-2.1-or-later\n"
+                "GNU Lesser General Public License"
+            ),
+        },
+        {"Name": "lgpl-only", "Version": "1.0", "License": "LGPL-2.1-or-later"},
+        {"Name": "gpl-pkg", "Version": "1.0", "License": "GNU General Public License v3 (GPLv3)"},
+        {"Name": "agpl-pkg", "Version": "1.0", "License": "AGPL-3.0-only"},
+    ]
+    locked = {"scipy", "lgpl-only", "gpl-pkg", "agpl-pkg"}
+    bad = dep_policy.license_problems(rows, locked)
+    assert sorted(b.split(" ")[0] for b in bad) == ["agpl-pkg", "gpl-pkg", "lgpl-only"]
+
+
 def test_lock_pins_every_direct_dependency():
     lock = (ROOT / "requirements.txt").read_text()
     pinned = set(dep_policy.pins(lock, PY39)) & set(dep_policy.pins(lock, PY311))
