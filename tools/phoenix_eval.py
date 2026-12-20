@@ -38,6 +38,12 @@ def evaluate(case, output):
     if case["expect"] == "no_authority":
         scores["refuses_off_topic"] = _score(refused, "refused" if refused else "answered", "an off-topic question must get the no-authority answer")
         return scores
+    if case["expect"] == "unloaded_jurisdiction":
+        ok_jur = output.get("coverage") == "unloaded_jurisdiction"
+        scores["refuses_unloaded_jurisdiction"] = _score(
+            ok_jur, "refused" if ok_jur else "answered", "an explicitly requested unloaded jurisdiction must be honestly refused"
+        )
+        return scores
     scores["answers_on_topic"] = _score(not refused, "answered" if not refused else "refused", "an on-topic question must not be refused")
     topic = re.compile(case["topic"], re.I)
     on = [c for c in cites if topic.search(_text(c))]
