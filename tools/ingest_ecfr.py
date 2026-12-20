@@ -215,6 +215,17 @@ def write_records(records: list[dict], base: str, ws: str, key: str) -> tuple[in
             ws,
             key,
             """
+            UPDATE legal_graph.expression
+            SET valid_time = tstzrange(lower(valid_time), $2::timestamptz, '[)')
+            WHERE work_id = $1 AND expr_id <> $3 AND upper_inf(valid_time)
+            """,
+            [rec["work_id"], rec["valid_date"], rec["expr_id"]],
+        )
+        _octo_sql(
+            base,
+            ws,
+            key,
+            """
             INSERT INTO legal_graph.expression (expr_id, work_id, opinion_type, content_sha256, text_ref, valid_time)
             VALUES ($1, $2, 'regulation', $3, $4, tstzrange($5::timestamptz, NULL, '[)'))
             ON CONFLICT (expr_id) DO UPDATE SET
@@ -287,6 +298,34 @@ def main(argv=None) -> int:
     base = os.environ.get("OCTO_BASE_URL", DEFAULT_OCTO_BASE)
     ws = os.environ.get("OCTO_WORKSPACE_ID", DEFAULT_WS)
     n_sec, n_ch = write_records(records, base, ws, key)
+    _octo_sql(
+        base,
+        ws,
+        key,
+        """
+        CREATE TABLE IF NOT EXISTS legal_graph.sync_state (
+            source_key TEXT PRIMARY KEY,
+            jurisdiction TEXT NOT NULL,
+            release_label TEXT,
+            record_count INTEGER NOT NULL DEFAULT 0,
+            last_synced_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """,
+    )
+    _octo_sql(
+        base,
+        ws,
+        key,
+        """
+        INSERT INTO legal_graph.sync_state (source_key, jurisdiction, release_label, record_count, last_synced_at)
+        VALUES ($1, 'us', $2, $3, now())
+        ON CONFLICT (source_key) DO UPDATE SET
+          release_label = EXCLUDED.release_label,
+          record_count = EXCLUDED.record_count,
+          last_synced_at = now()
+        """,
+        [f"ecfr:{args.title}:part{args.part}", date, n_sec],
+    )
     print(f"wrote {n_sec} sections and {n_ch} chunks into Octo legal_graph")
     return 0
 

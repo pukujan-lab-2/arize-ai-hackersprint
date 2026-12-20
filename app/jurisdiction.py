@@ -242,3 +242,26 @@ def coverage_note(detected: dict, loaded: dict[str, int]) -> str:
         f"### Caveat\nAsk a Federal or Colorado question—or let the owner know if you'd like {target} added next. "
         "Nothing here is legal advice."
     )
+
+
+def freshness_summary(query_fn=None) -> list[dict]:
+    """Return per-source freshness metadata from `legal_graph.sync_state` (best effort, never raises)."""
+    if query_fn is not None:
+        return query_fn()
+    key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
+    if not key or os.environ.get("OCTO_MODE") == "snapshot":
+        return []
+    req = urllib.request.Request(
+        f"{BASE}/workspaces/{WS}/query",
+        data=json.dumps(
+            {
+                "sql": "SELECT source_key, jurisdiction, release_label, record_count, last_synced_at FROM legal_graph.sync_state ORDER BY last_synced_at DESC LIMIT 30",
+                "rowLimit": 30,
+            }
+        ).encode("utf-8"),
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json", "User-Agent": "legal-graph/0.2"},
+    )
+    try:
+        return json.load(urllib.request.urlopen(req, timeout=4)).get("rows") or []
+    except Exception:
+        return []

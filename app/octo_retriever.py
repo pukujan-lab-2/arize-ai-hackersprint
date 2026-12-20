@@ -448,16 +448,112 @@ def _backup(h, question, k, engine_error, waking):
     return None
 
 
+def _rrf_fuse(lexical_rows, vector_rows, k=60):
+    """Reciprocal Rank Fusion combining lexical exact-citation hits and semantic vector hits."""
+    scores = {}
+    by_work = {}
+    for rank, row in enumerate(lexical_rows or [], start=1):
+        wid = str(row.get("work_id") or "").strip()
+        if not wid:
+            continue
+        scores[wid] = scores.get(wid, 0.0) + 1.0 / (k + rank)
+        by_work.setdefault(wid, dict(row))
+    for rank, row in enumerate(vector_rows or [], start=1):
+        wid = str(row.get("work_id") or "").strip()
+        if not wid:
+            continue
+        scores[wid] = scores.get(wid, 0.0) + 1.0 / (k + rank)
+        if wid not in by_work:
+            by_work[wid] = dict(row)
+        else:
+            by_work[wid].setdefault("dense", row.get("dense"))
+    fused = []
+    for wid, rrf in sorted(scores.items(), key=lambda item: item[1], reverse=True):
+        entry = dict(by_work[wid])
+        entry["rrf"] = round(rrf, 6)
+        entry["score"] = round(rrf, 6)
+        fused.append(entry)
+    return fused
+
+
+def _qdrant_search(question, jurisdiction_scope=None, limit=24):
+    """Optional semantic search against versioned Qdrant collection (`OCTO_QDRANT_URL` + `OCTO_EMBED_URL`)."""
+    qdrant_url = (os.environ.get("OCTO_QDRANT_URL") or "").strip().rstrip("/")
+    embed_url = (os.environ.get("OCTO_EMBED_URL") or "").strip().rstrip("/")
+    collection = (os.environ.get("OCTO_QDRANT_COLLECTION") or "legal_graph_chunks_qwen3_v1").strip()
+    model = (os.environ.get("OCTO_EMBED_MODEL") or "qwen3-embedding:0.6b").strip()
+    if not qdrant_url or not embed_url:
+        return None
+    try:
+        emb_req = urllib.request.Request(
+            f"{embed_url}/api/embed",
+            data=json.dumps({"model": model, "input": [question]}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        vecs = json.load(urllib.request.urlopen(emb_req, timeout=8)).get("embeddings") or []
+        if not vecs:
+            return None
+        body = {"vector": vecs[0], "limit": limit, "with_payload": True}
+        if jurisdiction_scope:
+            body["filter"] = {"must": [{"key": "jurisdiction", "match": {"any": list(jurisdiction_scope)}}]}
+        s_req = urllib.request.Request(
+            f"{qdrant_url}/collections/{collection}/points/search",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        hits = json.load(urllib.request.urlopen(s_req, timeout=8)).get("result") or []
+    except Exception:
+        return None
+    out = []
+    seen = set()
+    for h in hits:
+        p = h.get("payload") or {}
+        wid = str(p.get("work_id") or "").strip()
+        if not wid or wid in seen:
+            continue
+        seen.add(wid)
+        out.append(
+            {
+                "chunk_id": p.get("chunk_id") or "",
+                "work_id": wid,
+                "case_name": p.get("case_name") or wid,
+                "court": p.get("court_id") or "",
+                "date": (p.get("decided_on") or "")[:10],
+                "url": p.get("url") or "",
+                "jurisdiction": p.get("jurisdiction"),
+                "authority_level": p.get("authority_level"),
+                "node_type": p.get("node_type"),
+                "char_start": p.get("char_start"),
+                "char_end": p.get("char_end"),
+                "dense": round(float(h.get("score") or 0.0), 6),
+                "score": round(float(h.get("score") or 0.0), 6),
+                "text": p.get("body") or "",
+            }
+        )
+    return out
+
+
 def _octo_hybrid_search(h, question, k, jurisdiction_scope):
     from app import stats
 
     res = _live_scoped(question, jurisdiction_scope)
     if res is None:
         return None
+    stages = [{"name": "bm25", "skipped": False}]
+    tv = time.time()
+    vec_hits = _qdrant_search(question, jurisdiction_scope)
+    has_vec = bool(vec_hits)
+    if has_vec:
+        res = _rrf_fuse(res, vec_hits)
+        stages.append({"name": "vector", "duration_ms": round((time.time() - tv) * 1000, 1), "skipped": False})
+    else:
+        stages.append({"name": "vector", "skipped": True})
     if not res:
         record = {
             "source": "octo-hybrid",
-            "stages": [{"name": "bm25", "skipped": False}],
+            "stages": stages,
             "graph": {"source": "octo-truth-edges", "revision": None},
             "engine": {"configured": False, "ok": True, "reason": "always-on octo retrieval mode"},
         }
@@ -465,13 +561,12 @@ def _octo_hybrid_search(h, question, k, jurisdiction_scope):
         return [], "octo-hybrid"
     t0 = time.time()
     reranked = _fleet_rerank(question, res)
-    stages = [{"name": "bm25", "skipped": False}]
+    source = "octo-hybrid+vector" if has_vec else "octo-hybrid"
     if reranked:
         res = reranked
-        source = "octo-hybrid+rerank"
+        source += "+rerank"
         stages.append({"name": "rerank", "duration_ms": round((time.time() - t0) * 1000, 1), "skipped": False})
     else:
-        source = "octo-hybrid"
         stages.append({"name": "rerank", "skipped": True})
     record = {
         "source": source,
