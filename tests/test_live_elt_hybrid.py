@@ -107,3 +107,39 @@ def test_qdrant_search_gracefully_returns_none_when_unconfigured(monkeypatch):
 def test_freshness_summary_uses_injected_query_fn():
     sample = [{"source_key": "ecfr:27:part478", "jurisdiction": "us", "release_label": "2026-12-17", "record_count": 111}]
     assert jurisdiction.freshness_summary(query_fn=lambda: sample) == sample
+
+
+def test_courtlistener_expanded_courts_and_atom_feed_options():
+    expected_courts = {
+        "utah": "us-ut",
+        "utahctapp": "us-ut",
+        "wyo": "us-wy",
+        "nm": "us-nm",
+        "nmctapp": "us-nm",
+        "kan": "us-ks",
+        "kanctapp": "us-ks",
+        "okla": "us-ok",
+        "oklacivapp": "us-ok",
+        "oklacrimapp": "us-ok",
+        "cal": "us-ca",
+        "calctapp": "us-ca",
+        "ny": "us-ny",
+        "nyappdiv": "us-ny",
+        "tex": "us-tx",
+        "texcrimapp": "us-tx",
+        "texapp": "us-tx",
+        "fla": "us-fl",
+        "fladistctapp": "us-fl",
+    }
+    for cid, jur in expected_courts.items():
+        assert cid in sync_courtlistener.COURT_META, cid
+        assert sync_courtlistener.COURT_META[cid][0] == jur
+
+    assert sync_courtlistener.source_prefix_for("dateFiled desc", "") == "opinions"
+    assert sync_courtlistener.source_prefix_for("citeCount desc", "") == "landmark"
+    assert sync_courtlistener.source_prefix_for("citeCount desc", "homestead") == "topic"
+
+    url = sync_courtlistener.build_atom_feed_url("cal", order="citeCount desc", query="search warrant")
+    assert "court=cal" in url
+    assert "order_by=citeCount+desc" in url
+    assert "q=search+warrant" in url

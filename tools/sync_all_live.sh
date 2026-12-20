@@ -60,11 +60,11 @@ fi
 echo "[sync] 1/4 CourtListener court hierarchy"
 python3 tools/sync_courtlistener.py --sync-courts --apply
 
-echo "[sync] 2/4 CourtListener recent opinions (Colorado + Federal)"
-python3 tools/sync_courtlistener.py --sync-recent-opinions --courts colo,coloctapp,scotus,ca10 --apply
+echo "[sync] 2/4 CourtListener recent opinions (10 states + Federal circuits)"
+python3 tools/sync_courtlistener.py --sync-recent-opinions --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
 
 echo "[sync] 3/4 Official Federal eCFR regulations"
-for spec in "27:478" "27:479" "12:1006" "29:541"; do
+for spec in "27:478" "27:479" "12:1005" "12:1006" "16:312" "16:314" "29:541" "29:1604" "29:1630"; do
   title="${spec%%:*}"
   part="${spec##*:}"
   python3 tools/ingest_ecfr.py --title "$title" --part "$part" --apply
@@ -72,7 +72,7 @@ done
 
 if [ -n "${OCTO_EMBED_URL:-}" ] && [ -n "${OCTO_QDRANT_URL:-}" ]; then
   echo "[sync] 4/4 Incremental Qdrant vector sync"
-  python3 tools/sync_vectors.py --jurisdictions us,us-co,us-fed-10 --node-types node:regulation,node:statute,node:case --limit 1500 --workers 2 --apply
+  python3 tools/sync_vectors.py --jurisdictions us,us-co,us-ut,us-wy,us-nm,us-ks,us-ok,us-ca,us-ny,us-tx,us-fl,us-fed-2,us-fed-5,us-fed-9,us-fed-10,us-fed-11 --node-types node:regulation,node:statute,node:case --limit 2500 --workers 2 --apply
 fi
 
 echo "[sync] complete"

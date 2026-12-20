@@ -133,6 +133,19 @@ _STATE_PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(rf"\b{re.escape(name)}\b", re.I), code) for code, name in sorted(STATE_CODES.items(), key=lambda item: -len(item[1]))
 ]
 _STATE_PATTERNS.append((re.compile(r"\bC\.?\s*R\.?\s*S\.?\b"), "us-co"))
+_STATE_PATTERNS.extend(
+    [
+        (re.compile(r"\bCal\.?\s*(?:Civ|Penal|Bus\.?\s*&\s*Prof|Lab|Gov'?t|Evid)\.?\s*Code\b", re.I), "us-ca"),
+        (re.compile(r"\bN\.?\s*Y\.?\s*(?:Penal|Civ|Gen\.?\s*Bus|Lab|Real\s+Prop)\.?\s*Law\b|\bN\.?\s*Y\.?\s*C\.?P\.?L\.?R\.?\b", re.I), "us-ny"),
+        (re.compile(r"\bTex\.?\s*(?:Penal|Civ\.?\s*Prac|Prop|Fam|Gov'?t|Bus)\.?\s*Code\b", re.I), "us-tx"),
+        (re.compile(r"\bFla\.?\s*Stat\.?(?=\s|$|§|\d)", re.I), "us-fl"),
+        (re.compile(r"\bUtah\s+Code\b", re.I), "us-ut"),
+        (re.compile(r"\bWyo\.?\s*Stat\.?(?=\s|$|§|\d)", re.I), "us-wy"),
+        (re.compile(r"\bN\.?\s*M\.?\s*Stat\.?(?=\s|$|§|\d)", re.I), "us-nm"),
+        (re.compile(r"\bKan\.?\s*Stat\.?(?=\s|$|§|\d)", re.I), "us-ks"),
+        (re.compile(r"\bOkla\.?\s*Stat\.?(?=\s|$|§|\d)", re.I), "us-ok"),
+    ]
+)
 _FEDERAL_RE = re.compile(
     r"\b(?:federal|u\.s\.c\.?|c\.f\.r\.?|cfr|scotus|u\.s\.\s+supreme\s+court|united\s+states\s+code|atf|ecfr|"
     r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|d\.c\.|federal)\s+circuit)\b",
@@ -239,7 +252,7 @@ def coverage_note(detected: dict, loaded: dict[str, int]) -> str:
         f"so I cannot answer a {target}-specific legal question from verified sources. "
         f"Right now Precedent covers {have}.\n\n"
         f"### Key authorities\nNone: no {target} state authorities are indexed in this workspace yet.\n\n"
-        f"### Caveat\nAsk a Federal or Colorado question—or let the owner know if you'd like {target} added next. "
+        f"### Caveat\nAsk about any currently covered jurisdiction—or let the owner know if you'd like {target} added next. "
         "Nothing here is legal advice."
     )
 
