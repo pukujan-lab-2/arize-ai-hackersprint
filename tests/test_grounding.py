@@ -58,6 +58,17 @@ def test_citation_existence_accepts_known_formats():
     assert grounding.check_citation_existence(good, CITES) == []
 
 
+def test_citation_existence_allows_cfr_part_when_section_retrieved_and_rejects_fake():
+    cfr_cites = [
+        {"ref": "[1]", "id": "27 C.F.R. § 479.1", "title": "General", "passage": "National Firearms Act regulations."},
+        {"ref": "[2]", "id": "29 C.F.R. § 541.0", "title": "Introductory statement", "passage": "FLSA exemptions."},
+    ]
+    assert grounding.check_citation_existence("27 C.F.R. Part 479 regulates machine guns [1].", cfr_cites) == []
+    assert grounding.check_citation_existence("29 C.F.R. Part 541 governs overtime exemptions [2].", cfr_cites) == []
+    assert "27 C.F.R. Part 999" in " ".join(grounding.check_citation_existence("27 C.F.R. Part 999 eliminates registration [1].", cfr_cites))
+    assert "479.999" in " ".join(grounding.check_citation_existence("See 27 C.F.R. § 479.999 [1].", cfr_cites))
+
+
 def test_modality_trap_catches_undisclosed_dissent_and_party_argument():
     warns = grounding.detect_modality_traps("Permits never expire [2].", CITES[1]["passage"])
     assert any("dissent" in w.lower() for w in warns)
