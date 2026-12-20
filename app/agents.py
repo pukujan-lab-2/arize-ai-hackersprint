@@ -1295,7 +1295,10 @@ def _run_pipeline(question, run_id, prev=None, jurisdiction=None, county=None):
     if _gerr and not engine.configured() and (os.environ.get("RETRIEVAL_MODE") or "auto").strip().lower() != "octo":
         return _graph_unavailable(run, question, session, prev, t0, _gerr)
     with tracing.span("pipeline", question=question) as _sp:
-        ret = retriever(run, query, extra, jurisdiction=effective_jur, county=effective_county)
+        if effective_jur is not None or effective_county is not None:
+            ret = retriever(run, query, extra, jurisdiction=effective_jur, county=effective_county)
+        else:
+            ret = retriever(run, query, extra)
         if ret["coverage"] == "on_point":
             ans = answer(run, question, ret, prior)
         elif ret["coverage"] == "unloaded_jurisdiction":
