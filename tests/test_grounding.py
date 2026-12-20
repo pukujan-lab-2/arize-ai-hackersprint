@@ -178,6 +178,7 @@ def test_single_retry_repair_fixes_bad_draft_and_stops_at_one_retry(monkeypatch,
     res2 = agents.run_pipeline("Can I carry a concealed handgun in Colorado?", run_id="test-repair-cap")
     assert calls["n"] == 1
     assert res2["safeguard"]["repair_attempts"] == 1
+    assert res2["safeguard"]["pass"] is False
 
 
 def test_cited_span_includes_matched_subsection_for_unquoted_multi_chunk_statute():
@@ -201,4 +202,3 @@ def test_cited_span_includes_matched_subsection_for_unquoted_multi_chunk_statute
 
 def test_citation_existence_accepts_none_of_them_contains_refutation():
     assert grounding.check_citation_existence("None of them contains 18 U.S.C. § 8888 [1].", CITES) == []
-    assert res2["safeguard"]["pass"] is False
