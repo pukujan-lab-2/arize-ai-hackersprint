@@ -695,10 +695,16 @@ def _cited_span(cite, sentence):
                     start = max(0, at - _CITED_CONTEXT_CHARS)
                     end = min(len(raw), at + len(anchor) + _CITED_CONTEXT_CHARS)
                     return p["chunk_id"], raw[start:end]
-    for p in passages:  # no quote in the claim: the passage itself is the cited text, verbatim
-        raw = p.get("text") or ""
-        if raw.strip():
-            return p["chunk_id"], raw[:1500]
+    non_empty = [p for p in passages if (p.get("text") or "").strip()]
+    if non_empty:  # no quote in the claim: rank chunks by word overlap and include up to 3 so lead + matched subsection both reach the verifier
+        sent_words = {w for w in re.findall(r"[a-z0-9]+", (sentence or "").lower()) if len(w) > 2}
+        ranked = sorted(
+            enumerate(non_empty),
+            key=lambda item: (-len(sent_words & set(re.findall(r"[a-z0-9]+", (item[1].get("text") or "").lower()))), item[0]),
+        )
+        top = [p for _, p in ranked[:3]]
+        combined = "\n\n".join((p.get("text") or "")[:1100] for p in top)[:2400]
+        return top[0]["chunk_id"], combined
     return None, None
 
 
@@ -884,7 +890,7 @@ def _verify_support_llm(checked, answer_provider=""):
         "actually supports it without overstating or inventing rules. Reply ONLY with JSON: "
         '{"claims": [{"index": 0, "verdict": "SUPPORTED|UNSUPPORTED|UNKNOWN", "confidence": 0.0, "reason": "<=20 words"}]}'
     )
-    items = "\n\n".join(f'Claim {i}: {c["text"]}\nCited passage {i}: {c["cited_text"][:1500]}' for i, c in enumerate(checked))
+    items = "\n\n".join(f'Claim {i}: {c["text"]}\nCited passage {i}: {c["cited_text"][:2400]}' for i, c in enumerate(checked))
     t0 = time.time()
     text, decider = "", "cross-family-llm"
     try:
