@@ -165,6 +165,8 @@ def test_adversarial_zero_citation_answer_fails_guard():
 def test_adversarial_explicitly_refuted_fake_statute_is_not_flagged_as_hallucination():
     debunk = "**Short answer:** No such statute appears in the retrieved authorities; 18 U.S.C. § 8888 is UNKNOWN/unsupported here [1]."
     assert grounding.check_citation_existence(debunk, CITES) == []
+    plural_debunk = "**Short answer:** No. The authorities do not establish any C.R.S. § 18-12-777 immunity [1]."
+    assert grounding.check_citation_existence(plural_debunk, CITES) == []
 
 
 def test_adversarial_followup_state_switch_preserves_new_jurisdiction(monkeypatch, tmp_path):
