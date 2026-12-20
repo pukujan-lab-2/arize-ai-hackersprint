@@ -4,6 +4,7 @@
 // run did not record, and nothing the run did record is left out.
 
 import { citeType, courtName, locate, type Citation, type RunResult } from "@/lib/citations";
+import { authorityPinKey } from "@/lib/pinLayout";
 import { toRetrieval } from "@/lib/runs";
 
 /** One stop on the walk: what is said, under which heading, and the place it moves the camera to. */
@@ -152,8 +153,8 @@ export function tourPlan(result: RunResult): TourStep[] {
     }
   }
 
-  for (const citation of citations) {
-    steps.push({ section: "Authorities", text: authorityLine(citation), place: locate(citation).key });
+  for (const [index, citation] of citations.entries()) {
+    steps.push({ section: "Authorities", text: authorityLine(citation), place: authorityPinKey(citation, index) });
   }
 
   return steps;

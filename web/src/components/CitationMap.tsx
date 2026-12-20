@@ -20,7 +20,8 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Box, LocateFixed } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { arcType, locate, type Citation, type Edge, type Location } from "@/lib/citations";
+import { arcType, locate, type Citation, type Edge } from "@/lib/citations";
+import { spreadPins, type AuthorityPin } from "@/lib/pinLayout";
 import { ARC_COLORS, CATEGORY_COLORS, CONTEXT_COLORS, GROUND } from "@/map/palette";
 import { cn } from "@/lib/utils";
 
@@ -29,13 +30,7 @@ maplibregl.setWorkerUrl(workerUrl);
 /** The authorities that resolve to one place on the map. */
 export type MapPlace = { key: string; label: string; citations: Citation[] };
 
-type Pin = {
-  key: string;
-  label: string;
-  loc: Location;
-  lngLat: [number, number];
-  citations: Citation[];
-};
+type Pin = AuthorityPin;
 
 /** The whole country, the frame every walk starts from and every empty answer rests on. */
 const US_CENTER: [number, number] = [-97.5, 38.8];
@@ -48,7 +43,7 @@ const CENTER: [number, number] = [-105.55, 39.0];
 const TILT = 52;
 
 /** Pins closer than this on screen, in pixels, share one numbered pin. */
-const CLUSTER_PX = 34;
+const CLUSTER_PX = 26;
 
 const TILE_JSON = "https://tiles.openfreemap.org/planet";
 const GLYPHS = "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf";
@@ -244,9 +239,9 @@ function addArrow(map: maplibregl.Map, color: string) {
   map.addImage(ARROW, context.getImageData(0, 0, size, size), { pixelRatio: 2 });
 }
 
-/** One pin per place: the authorities that resolve to the same court share it. */
-function buildPins(citations: Citation[]): Pin[] {
-  const places = new Map<string, Pin>();
+/** The places an answer's authorities sit in, one entry per court. */
+export function placesOf(citations: Citation[]): MapPlace[] {
+  const places = new Map<string, MapPlace>();
   for (const citation of citations) {
     const loc = locate(citation);
     const existing = places.get(loc.key);
@@ -254,20 +249,9 @@ function buildPins(citations: Citation[]): Pin[] {
       existing.citations.push(citation);
       continue;
     }
-    places.set(loc.key, {
-      key: loc.key,
-      label: loc.label,
-      loc,
-      lngLat: [loc.ll[1], loc.ll[0]],
-      citations: [citation],
-    });
+    places.set(loc.key, { key: loc.key, label: loc.label, citations: [citation] });
   }
   return [...places.values()];
-}
-
-/** The places an answer's authorities sit in, one entry per court. */
-export function placesOf(citations: Citation[]): MapPlace[] {
-  return buildPins(citations).map((pin) => ({ key: pin.key, label: pin.label, citations: pin.citations }));
 }
 
 const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -330,7 +314,7 @@ export default function CitationMap({
   const [failed, setFailed] = useState(false);
   const [tilted, setTilted] = useState(false);
 
-  const pins = useMemo(() => buildPins(citations), [citations]);
+  const pins = useMemo(() => spreadPins(citations), [citations]);
 
   const fit = useCallback(() => {
     const map = mapRef.current;
@@ -357,7 +341,7 @@ export default function CitationMap({
     for (const pin of targets) bounds.extend(pin.lngLat);
     map.fitBounds(bounds, {
       padding: { top: 72, left: 56, right: 56, bottom: 56 + insetRef.current },
-      maxZoom: 10,
+      maxZoom: 10.5,
       pitch: 0,
       duration,
     });
@@ -513,9 +497,10 @@ export default function CitationMap({
     if (!map) return;
     const kept: { pin: Pin; at: maplibregl.Point; members: Pin[] }[] = [];
     // The place the tour is on is never swallowed by a neighbour, and a bigger pin outranks a smaller.
+    const isFocused = (pin: Pin) =>
+      lastFocus.current !== null && (pin.key === lastFocus.current || pin.placeKey === lastFocus.current);
     const ordered = [...markers.current].sort((a, b) => {
-      const mine = (item: { pin: Pin }) => (item.pin.key === lastFocus.current ? 1 : 0);
-      return mine(b) - mine(a) || b.pin.citations.length - a.pin.citations.length;
+      return (isFocused(b.pin) ? 1 : 0) - (isFocused(a.pin) ? 1 : 0) || b.pin.citations.length - a.pin.citations.length;
     });
     for (const item of ordered) {
       const at = map.project(item.pin.lngLat);
@@ -532,13 +517,13 @@ export default function CitationMap({
       if (!members) continue;
       const total = members.reduce((sum, member) => sum + member.citations.length, 0);
       const dot = element.querySelector<HTMLElement>("[data-dot]");
-      if (dot) dot.textContent = total > 1 ? String(total) : "";
+      if (dot) dot.textContent = members.length > 1 ? String(total) : pin.badge;
       element.dataset.cluster = members.length > 1 ? "1" : "";
       const label = element.querySelector<HTMLElement>("[data-label]");
       if (label) {
         // A pin standing for several places carries its count in the dot, not a second name under it.
-        label.textContent = shortLabel(pin.label);
-        label.classList.toggle("hidden", members.length > 1 || map.getZoom() < 5.5);
+        label.textContent = pin.shortName;
+        label.classList.toggle("hidden", members.length > 1 || map.getZoom() < 6.5);
         label.classList.remove("invisible");
       }
     }
@@ -653,11 +638,11 @@ export default function CitationMap({
         "flex h-7 w-7 cursor-pointer items-center justify-center rounded-full border-2 border-white/90 text-xs font-bold text-slate-950 transition-transform hover:scale-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white";
       dot.style.backgroundColor = color;
       dot.style.boxShadow = glow(color);
-      dot.textContent = pin.citations.length > 1 ? String(pin.citations.length) : "";
+      dot.textContent = pin.badge;
       const names = pin.citations.map((citation) => citation.title || citation.citation || "Authority").join("; ");
       const count = pin.citations.length === 1 ? "1 authority" : `${pin.citations.length} authorities`;
       dot.setAttribute("aria-label", `${count} at ${pin.label}: ${names}`);
-      dot.title = `${pin.label}\n${names}`;
+      dot.title = `${pin.label}`;
       dot.addEventListener("click", (event) => {
         event.stopPropagation();
         const members = groups.current.get(pin.key);
@@ -665,17 +650,17 @@ export default function CitationMap({
           // A pin standing for several places zooms in on them instead of opening one.
           const bounds = new maplibregl.LngLatBounds();
           for (const member of members) bounds.extend(member.lngLat);
-          map.fitBounds(bounds, { padding: 120, maxZoom: 12, duration: reducedMotion() ? 0 : 900 });
+          map.fitBounds(bounds, { padding: 120, maxZoom: 11.5, duration: reducedMotion() ? 0 : 900 });
           return;
         }
-        onSelect({ key: pin.key, label: pin.label, citations: pin.citations });
+        onSelect({ key: pin.placeKey, label: pin.loc.label, citations: pin.citations });
       });
 
       const label = document.createElement("span");
       label.dataset.label = "";
       label.className =
         "pointer-events-none absolute left-1/2 top-full mt-1 -translate-x-1/2 whitespace-nowrap rounded-md border border-white/10 bg-slate-950/85 px-2 py-0.5 text-xs font-medium leading-tight text-slate-100 shadow-sm";
-      label.textContent = shortLabel(pin.label);
+      label.textContent = pin.shortName;
 
       element.append(dot, label);
       const marker = new maplibregl.Marker({ element, anchor: "center" }).setLngLat(pin.lngLat).addTo(map);
@@ -701,7 +686,11 @@ export default function CitationMap({
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
-    const pinOf = new Map(pins.map((pin) => [pin.key, pin] as const));
+    const pinOf = new Map<string, Pin>();
+    for (const pin of pins) {
+      pinOf.set(pin.key, pin);
+      if (!pinOf.has(pin.placeKey)) pinOf.set(pin.placeKey, pin);
+    }
     const stops = trail.map((key) => pinOf.get(key)).filter((pin): pin is Pin => !!pin);
     const features: GeoJSON.Feature<GeoJSON.LineString>[] = [];
     for (let index = 1; index < stops.length; index += 1) {
@@ -761,11 +750,11 @@ export default function CitationMap({
   // The tour marks the place it is speaking about, so the pin and the voice agree.
   useEffect(() => {
     lastFocus.current = focus;
-    for (const { marker } of markers.current) {
+    for (const { pin, marker } of markers.current) {
       const element = marker.getElement();
       const dot = element.querySelector<HTMLElement>("[data-dot]");
       if (!dot) continue;
-      const marked = focus !== null && element.dataset.place === focus;
+      const marked = focus !== null && (pin.key === focus || pin.placeKey === focus);
       dot.classList.toggle("scale-125", marked);
       dot.classList.toggle("ring-4", marked);
       dot.classList.toggle("ring-white", marked);
@@ -784,7 +773,8 @@ export default function CitationMap({
     if (!map || !ready) return;
     const was = lastFlightFocus.current;
     lastFlightFocus.current = focus;
-    const pin = focus === null ? undefined : pins.find((candidate) => candidate.key === focus);
+    const pin =
+      focus === null ? undefined : pins.find((candidate) => candidate.key === focus || candidate.placeKey === focus);
     if (!pin) {
       if (was !== null) {
         flight.current += 1;
