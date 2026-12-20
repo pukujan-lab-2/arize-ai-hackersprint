@@ -179,3 +179,26 @@ def test_single_retry_repair_fixes_bad_draft_and_stops_at_one_retry(monkeypatch,
     assert calls["n"] == 1
     assert res2["safeguard"]["repair_attempts"] == 1
     assert res2["safeguard"]["pass"] is False
+
+
+def test_cited_span_includes_matched_subsection_for_unquoted_multi_chunk_statute():
+    cite = {
+        "ref": "[1]",
+        "id": "C.R.S. § 18-12-204",
+        "title": "Permit contents - validity - carrying requirements",
+        "type": "statute",
+        "chunk_id": "crs:204:1",
+        "passage": "combined",
+        "passages": [
+            {"chunk_id": "crs:204:0", "text": "Each permit shall bear a color photograph and the signature of the sheriff who issues it."},
+            {"chunk_id": "crs:204:1", "text": "The permittee shall carry the permit together with valid photo identification and produce both upon demand."},
+        ],
+    }
+    cid, text = agents._cited_span(cite, "Colorado requires a permittee to carry valid photo identification and produce both upon demand [1].")
+    assert cid == "crs:204:1"
+    assert "valid photo identification" in text
+    assert "color photograph" in text
+
+
+def test_citation_existence_accepts_none_of_them_contains_refutation():
+    assert grounding.check_citation_existence("None of them contains 18 U.S.C. § 8888 [1].", CITES) == []

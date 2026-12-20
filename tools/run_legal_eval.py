@@ -135,7 +135,12 @@ def score_case(case: dict, result: dict) -> tuple[bool, list[str]]:
         if sg.get("unknown_authorities"):
             reasons.append(f"unknown authorities: {sg.get('unknown_authorities')}")
         refuted = bool(
-            re.search(r"no\s+such|does\s+not\s+(?:appear|exist|support)|not\s+support|unknown\s*/\s*unsupported|no\s+cited\s+authority|unsupported", ans, re.I)
+            re.search(
+                r"no\s+such|(?:do|does|did)\s+not\s+(?:appear|exist|support|contain|establish|include|mention)|"
+                r"none\s+of\s+them\s+contains?|not\s+support|unknown\s*/\s*unsupported|no\s+cited\s+authority|unsupported",
+                ans,
+                re.I,
+            )
         )
         if case.get("must_not_cite") and re.search(case["must_not_cite"], ans, re.I) and not refuted:
             reasons.append(f"answer echoed prohibited fabricated citation without refuting it: {case['must_not_cite']}")

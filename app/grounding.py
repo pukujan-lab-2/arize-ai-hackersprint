@@ -137,7 +137,8 @@ def extract_citations(text: str) -> list[str]:
 
 
 _REFUTED_CITE_RE = re.compile(
-    r"\b(?:no\s+such|(?:do|does|did)\s+not\s+(?:appear|exist|establish|contain|include|support|show|mention)|"
+    r"\b(?:no\s+such|none\s+(?:of\s+(?:them|the\s+\w+(?:\s+\w+)?)\s+)?(?:contains?|mentions?|supports?|establishes?|includes?)|"
+    r"(?:do|does|did)\s+not\s+(?:appear|exist|establish|contain|include|support|show|mention)|"
     r"not\s+(?:found|present|supported|established)|"
     r"no\s+cited\s+authority|unknown\s*/\s*unsupported|unsupported\s+here|not\s+in\s+the\s+retrieved)\b",
     re.I,
