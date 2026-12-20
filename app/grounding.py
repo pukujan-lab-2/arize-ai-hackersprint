@@ -66,10 +66,27 @@ _SUPERSESSION_WORDS_RE = re.compile(
 )
 
 _EXCEPTION_CUE_RE = re.compile(
-    r"\b(?:except\s+as\s+provided\s+in|subject\s+to|notwithstanding)\s+"
-    r"(C\.R\.S\.?\s*§+\s*[\d\-\.]+|\d+\s+(?:U\.S\.C\.|C\.F\.R\.|CFR|USC)\s*§?\s*[\d\.]+)",
+    r"\b(?:except\s+as\s+provided\s+in|subject\s+to|notwithstanding|as\s+defined\s+in|pursuant\s+to|requirements\s+in)\s+"
+    r"(?:the\s+(?:provisions|requirements|limitations|terms)\s+of\s+)?"
+    r"(C\.R\.S\.?\s*§+\s*[\d\-\.]+|\d+\s+(?:U\.S\.C\.|C\.F\.R\.|CFR|USC)\s*§?\s*[\d\.]+[A-Za-z]?)",
     re.I,
 )
+
+_REL_SECTION_CUE_RE = re.compile(
+    r"\b(?:except\s+as\s+provided\s+in|subject\s+to|notwithstanding|as\s+defined\s+in|pursuant\s+to|requirements\s+in)\s+"
+    r"(?:the\s+(?:provisions|requirements|limitations|terms)\s+of\s+)?"
+    r"(?:sections?|§+)\s*([\d]+(?:[\-\.][\d]+)*[A-Za-z]?)(?:\s*(?:and|,)\s*(?:sections?|§+)?\s*([\d]+(?:[\-\.][\d]+)*[A-Za-z]?))?",
+    re.I,
+)
+
+_INTERNAL_SUB_CUE_RE = re.compile(
+    r"\b(?:except\s+as\s+provided\s+in|subject\s+to|notwithstanding)\s+"
+    r"(?:the\s+(?:provisions|requirements|limitations|terms)\s+of\s+)?"
+    r"subsections?\s*\(([a-z0-9]+)\)",
+    re.I,
+)
+
+_TITLE_PREFIX_RE = re.compile(r"^(\d+\s+(?:U\.S\.C\.|C\.F\.R\.)|C\.R\.S\.)\s*§", re.I)
 
 
 def _normalize_cite(raw: str) -> str:
@@ -211,18 +228,45 @@ def check_superseded_disclosure(answer_text: str, cites: list[dict[str, Any]], u
     return warnings
 
 
+def extract_internal_exception_subsections(passage_text: str) -> list[str]:
+    """Extract referenced internal exception subsection markers such as '(b)' from a statute's opening text."""
+    if not passage_text:
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for m in _INTERNAL_SUB_CUE_RE.finditer(passage_text):
+        marker = f"({m.group(1).lower()})"
+        if marker not in seen:
+            seen.add(marker)
+            out.append(marker)
+    return out
+
+
 def extract_cross_references(passage_text: str, src_work_id: str) -> list[dict[str, str]]:
-    """Extract deterministic statutory cross-references and exception links for lazy graph write-through."""
+    """Extract deterministic statutory cross-references and exception links (full and same-title relative)."""
     if not passage_text or not src_work_id:
         return []
     edges: list[dict[str, str]] = []
     seen: set[tuple[str, str, str]] = set()
-    for m in _EXCEPTION_CUE_RE.finditer(passage_text):
-        dst = _NORM_WS.sub(" ", m.group(1).strip()).rstrip(".,;:")
-        if _cite_key(dst) == _cite_key(src_work_id):
-            continue
-        key = (src_work_id, dst, "EXCEPTION_IN")
+    src_key = _cite_key(src_work_id)
+
+    def _add(dst: str) -> None:
+        cleaned = _NORM_WS.sub(" ", dst.strip()).rstrip(".,;:")
+        if not cleaned or _cite_key(cleaned) == src_key:
+            return
+        key = (src_work_id, cleaned, "EXCEPTION_IN")
         if key not in seen:
             seen.add(key)
-            edges.append({"src_work": src_work_id, "dst_work": dst, "edge_type": "EXCEPTION_IN"})
+            edges.append({"src_work": src_work_id, "dst_work": cleaned, "edge_type": "EXCEPTION_IN"})
+
+    for m in _EXCEPTION_CUE_RE.finditer(passage_text):
+        _add(m.group(1))
+
+    tm = _TITLE_PREFIX_RE.match(src_work_id.strip())
+    if tm:
+        prefix = tm.group(1)
+        for m in _REL_SECTION_CUE_RE.finditer(passage_text):
+            for sec in (m.group(1), m.group(2)):
+                if sec:
+                    _add(f"{prefix} § {sec}")
     return edges

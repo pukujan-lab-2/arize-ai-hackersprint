@@ -528,6 +528,45 @@ def _jurisdictions_safe():
         return {}
 
 
+_ducklake_cache: dict = {"at": 0.0, "datasets": []}
+
+
+def _ducklake_safe():
+    """Read-only DuckLake dataset summary cached for 5 minutes (never fails `/api/stack`)."""
+    if os.environ.get("LLM_MODE") == "fake":
+        return []
+    now = time.time()
+    if _ducklake_cache["datasets"] and now - _ducklake_cache["at"] < 300.0:
+        return list(_ducklake_cache["datasets"])
+    key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
+    if not key:
+        return []
+    base = os.environ.get("OCTO_BASE_URL", "https://octodb.design-bakery.com/api").rstrip("/")
+    ws = os.environ.get("OCTO_WORKSPACE_ID", "76d7577b-2274-42b4-a8dc-1ff1c0efa741")
+    import urllib.request
+
+    req = urllib.request.Request(
+        f"{base}/workspaces/{ws}/datasets",
+        headers={"Authorization": f"Bearer {key}", "User-Agent": "precedent/1"},
+    )
+    try:
+        rows = json.load(urllib.request.urlopen(req, timeout=3)).get("datasets") or []
+    except Exception:
+        return list(_ducklake_cache["datasets"])
+    summary = [
+        {
+            "dataset": r.get("dataset") or r.get("slug"),
+            "name": r.get("name"),
+            "format": r.get("format"),
+            "latestSnapshotSeq": r.get("latestSnapshotSeq"),
+            "rowCount": r.get("rowCount"),
+        }
+        for r in rows
+    ]
+    _ducklake_cache.update(at=now, datasets=summary)
+    return list(summary)
+
+
 @app.get("/api/stack", response_model=contracts.AnyObject)
 def stack():
     from app import stats
@@ -574,6 +613,7 @@ def stack():
             "corpus": "804,646+ passages (live) / 327,407 in sandbox snapshot",
             "freshness": _freshness_safe(),
             "jurisdictions": _jurisdictions_safe(),
+            "ducklake": _ducklake_safe(),
             "how": "Full-text + incremental vector hybrid search over covered U.S. state and federal authorities.",
         },
         "model": {

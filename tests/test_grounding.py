@@ -107,6 +107,25 @@ def test_extract_cross_references():
     assert "C.R.S. § 18-12-214" in dsts
     assert "18 U.S.C. § 922" in dsts
 
+    # Same-title relative references
+    fair_use = grounding.extract_cross_references(
+        "Notwithstanding the provisions of sections 106 and 106A, the fair use of a copyrighted work is not an infringement.",
+        "17 U.S.C. § 107",
+    )
+    assert {e["dst_work"] for e in fair_use} >= {"17 U.S.C. § 106", "17 U.S.C. § 106A"}
+
+    cfr = grounding.extract_cross_references(
+        "The licensee shall comply with the verification and recordkeeping requirements in § 478.94 and this subpart.",
+        "27 C.F.R. § 478.124",
+    )
+    assert "27 C.F.R. § 478.94" in {e["dst_work"] for e in cfr}
+
+
+def test_extract_internal_exception_subsections():
+    txt = "(a) Except as provided in subsection (b) of this section, a petition operates as a stay."
+    assert grounding.extract_internal_exception_subsections(txt) == ["(b)"]
+    assert grounding.extract_internal_exception_subsections("No exception clause here.") == []
+
 
 def test_single_retry_repair_fixes_bad_draft_and_stops_at_one_retry(monkeypatch, tmp_path):
     from app import coord
