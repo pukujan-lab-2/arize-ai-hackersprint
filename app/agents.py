@@ -66,21 +66,43 @@ def standalone_query(question, prior):
     return text
 
 
-# People ask about "a gun license"; the statutes say "firearm", "concealed handgun" and "permit". The index matches words,
-# so the question is searched with the statute's own words added (never replaced): without them a plain gun question
-# retrieved licensing cases about liquor and theatres and no firearm statute at all.
+# People ask about "a gun license" or "smoke weed"; statutes and opinions use formal terms like "firearm", "concealed handgun",
+# "permit", "marijuana", and "cannabis". The index matches words, so the question is searched with the formal legal words added
+# (never replaced) so everyday phrasing finds the right rulings without hurting exact legal queries.
 _GUN = re.compile(r"\b(?:guns?|pistols?|revolvers?|rifles?|handguns?)\b", re.I)
 _LICENCE = re.compile(r"\blicen[cs]es?\b", re.I)
+_WEED_SLANG = re.compile(r"\b(?:weed|pot|ganja|thc|dispensar(?:y|ies))\b", re.I)
+_SYNONYM_RULES: tuple[tuple[re.Pattern[str], tuple[str, ...]], ...] = (
+    (re.compile(r"\bmarijuana\b", re.I), ("cannabis", "controlled substance")),
+    (re.compile(r"\bcannabis\b", re.I), ("marijuana", "controlled substance")),
+    (re.compile(r"\b(?:dui|dwi|drunk\s+driv(?:ing|er))\b", re.I), ("driving under the influence", "intoxication")),
+    (re.compile(r"\b(?:cops?|pulled\s+over)\b", re.I), ("police", "officer", "traffic stop", "search")),
+    (re.compile(r"\b(?:fired|laid\s+off|boss|paycheck|unpaid\s+wages)\b", re.I), ("wrongful termination", "employment", "wages", "discrimination")),
+    (re.compile(r"\b(?:divorce|alimony|spousal\s+support|child\s+custody)\b", re.I), ("dissolution", "custody", "support")),
+    (re.compile(r"\b(?:evict(?:ed|ion)?|security\s+deposit|rent\s+increase)\b", re.I), ("landlord", "tenant", "eviction", "lease")),
+    (re.compile(r"\b(?:scam(?:med|s)?|ripped\s+off|debt\s+collector)\b", re.I), ("consumer protection", "deceptive trade", "fraud", "debt collection")),
+)
 
 
 def expand_query(question):
     """The question with statutory vocabulary appended where everyday words stand in for it."""
     extra = []
+    lowered = (question or "").lower()
     if _GUN.search(question):
         extra += ["firearm", "concealed handgun"]
         if _LICENCE.search(question):
             extra.append("permit")
-    return f"{question} ({', '.join(extra)})" if extra else question
+    if _WEED_SLANG.search(question):
+        for term in ("marijuana", "cannabis", "controlled substance"):
+            if term not in lowered:
+                extra.append(term)
+    for pat, terms in _SYNONYM_RULES:
+        if pat.search(question):
+            for term in terms:
+                if term not in lowered:
+                    extra.append(term)
+    deduped = list(dict.fromkeys(extra))
+    return f"{question} ({', '.join(deduped)})" if deduped else question
 
 
 def _model_name(provider):
