@@ -39,3 +39,24 @@ def test_everyday_legal_synonyms_expand_cleanly():
     dui = agents.expand_query("Can I get a DUI in Utah?")
     for term in ("driving under the influence", "intoxication"):
         assert term in dui
+
+
+def test_stack_reports_configured_llm_chain_dynamically(monkeypatch):
+    import json
+
+    from fastapi.testclient import TestClient
+
+    from app import llmchain, server
+
+    monkeypatch.setenv(
+        "LLM_CHAIN",
+        json.dumps([{"name": "litellm-deepseek", "base_url": "http://lite-llm/v1", "model": "vibe/deepseek-v4.1-flash", "key_env": "LITELLM_API_KEY"}]),
+    )
+    llmchain._reset()
+    try:
+        data = TestClient(server.app).get("/api/stack").json()
+        assert "litellm-deepseek (vibe/deepseek-v4.1-flash)" in data["model"]["path"]
+        assert "InferHub" not in data["model"]["path"]
+        assert "vibe/deepseek-v4.1-flash" in data["model"]["how"]
+    finally:
+        llmchain._reset()

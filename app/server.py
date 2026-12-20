@@ -564,9 +564,17 @@ def stack():
             "cached_answers": sum("cached" in p for p in provs),
             "template": sum(p.startswith("template") for p in provs),
             "runs": len(provs),
-            "path": "InferHub DeepSeek > Anthropic claude-haiku-4-5 > template",
+            "path": (
+                " > ".join([f"{p.name} ({p.model})" for p in llmchain.providers()] + ["template"])
+                if llmchain.configured()
+                else "InferHub DeepSeek > Anthropic claude-haiku-4-5 > template"
+            ),
             "anthropic_key": bool(os.environ.get("ANTHROPIC_API_KEY")),
-            "how": "One short Haiku call per new question, cached by prompt hash; template fallback is labeled.",
+            "how": (
+                f"Primary drafting via {llmchain.providers()[0].name} ({llmchain.providers()[0].model}) with automatic fallback across your configured chain."
+                if llmchain.configured()
+                else "One short Haiku call per new question, cached by prompt hash; template fallback is labeled."
+            ),
         },
         "elevenlabs": {
             "enabled": bool(os.environ.get("ELEVENLABS_API_KEY")),
@@ -756,7 +764,11 @@ def sponsor():
         "elevenlabs": {"history": list(stats.VLOG)[-30:]},
         "model": {
             "calls": calls,
-            "chain": ["inferhub/cb/deepseek-v4.1-flash (blocked from sandbox)", "anthropic/claude-haiku-4-5", "template (labeled)"],
+            "chain": (
+                [f"{p.name}/{p.model}" for p in llmchain.providers()] + ["template (labeled)"]
+                if llmchain.configured()
+                else ["inferhub/cb/deepseek-v4.1-flash (blocked from sandbox)", "anthropic/claude-haiku-4-5", "template (labeled)"]
+            ),
             "cache_files": len([p for p in (ROOT / "cache").glob("*.json") if not p.name.startswith("_")]),
             "providers": [json.loads(p.read_text()).get("provider") for p in runs[-20:]],
         },
