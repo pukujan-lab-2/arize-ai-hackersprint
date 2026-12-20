@@ -1227,7 +1227,14 @@ def _run_pipeline(question, run_id, prev=None):
     if prev:
         prior = (prev.get("question", ""), _bottom_line(prev.get("answer", "")))
         session = prev.get("session_id") or prev.get("run_id") or run.id
-        query = standalone_query(question, prior)
+        from app import jurisdiction as _jur_pre
+
+        _raw_det = _jur_pre.detect(question)
+        if _raw_det.get("explicit"):
+            # Preserve an explicit state switch (e.g., "What about New York?") instead of letting the rewrite pull the prior state back in.
+            query = question
+        else:
+            query = standalone_query(question, prior)
         extra = [c.get("id") or c.get("node") for c in prev.get("citations", []) if c.get("ref")] or prev.get("seeds", [])
         extra = [x for x in extra if x]
         run.event("planner", "rewrite", f"follow-up rewritten to standalone query: {query[:160]}", question=query)

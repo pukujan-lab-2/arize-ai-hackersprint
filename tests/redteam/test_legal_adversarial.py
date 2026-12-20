@@ -160,3 +160,23 @@ def test_adversarial_zero_citation_answer_fails_guard():
     assert sg["regex_pass"] is False
     assert sg["unsupported_claims"]
     assert sg["pass"] is False
+
+
+def test_adversarial_explicitly_refuted_fake_statute_is_not_flagged_as_hallucination():
+    debunk = "**Short answer:** No such statute appears in the retrieved authorities; 18 U.S.C. § 8888 is UNKNOWN/unsupported here [1]."
+    assert grounding.check_citation_existence(debunk, CITES) == []
+
+
+def test_adversarial_followup_state_switch_preserves_new_jurisdiction(monkeypatch, tmp_path):
+    from app import coord
+
+    monkeypatch.setenv("RETRIEVAL_MODE", "octo")
+    monkeypatch.setattr(jurisdiction, "loaded_jurisdictions", lambda: {"us-co": 40963, "us": 4281})
+    monkeypatch.setattr(coord, "ROOT", tmp_path)
+    monkeypatch.setattr(coord, "CLAIM", tmp_path / ".coord" / "assignment.json")
+    prev = {"run_id": "prev-co", "question": "Can I carry a concealed handgun in Colorado?", "answer": "Colorado requires a permit."}
+    res = agents.run_pipeline("What about New York?", run_id="test-switch-ny", prev=prev)
+    assert res["coverage"] == "unloaded_jurisdiction"
+    assert res["provider"] == "scope:unloaded-jurisdiction"
+    assert res["safeguard"]["pass"] is True
+    assert "New York" in res["answer"]
