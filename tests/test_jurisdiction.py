@@ -30,6 +30,15 @@ SAMPLE_ECFR_XML = """<?xml version="1.0" encoding="UTF-8"?>
     [
         ("Can I carry a gun in Colorado without a license?", "us-co", True),
         ("What does C.R.S. § 18-12-204 require?", "us-co", True),
+        ("What does Cal. Civ. Code § 1946.2 require?", "us-ca", True),
+        ("What does N.Y. Penal Law § 265.01 prohibit?", "us-ny", True),
+        ("What does Tex. Penal Code § 46.02 say?", "us-tx", True),
+        ("What does Fla. Stat. § 222.01 cover?", "us-fl", True),
+        ("What does Utah Code § 78B-5-503 exempt?", "us-ut", True),
+        ("What does Wyo. Stat. § 1-20-101 cover?", "us-wy", True),
+        ("What does N.M. Stat. § 42-10-9 cover?", "us-nm", True),
+        ("What does Kan. Stat. § 60-2301 cover?", "us-ks", True),
+        ("What does Okla. Stat. tit. 31 § 1 cover?", "us-ok", True),
         ("What are the homestead rules in Florida?", "us-fl", True),
         ("Can police search my car in New York without a warrant?", "us-ny", True),
         ("What are the federal requirements under 27 CFR Part 478?", "us", True),
@@ -72,6 +81,7 @@ def test_unloaded_jurisdiction_refusal_passes_safeguard(monkeypatch, tmp_path):
     assert res["safeguard"]["pass"] is True
     assert "Florida" in res["answer"]
     assert "Colorado" in res["answer"]
+    assert "currently covered jurisdiction" in res["answer"]
 
 
 def test_parse_ecfr_xml_preserves_hierarchy_spans_and_aliases():

@@ -1,6 +1,8 @@
 // Citation → map location, and link typing. This is the parity reference behaviour: the same
 // keys, categories and labels the previous map produced for the same run data.
 
+import { STATE_COUNTIES } from "./stateCounties";
+
 export type Citation = {
   id: string;
   ref?: string;
@@ -222,6 +224,9 @@ const CIRC: Record<string, [number, number, string]> = {
 
 const CNAMES = Object.keys(SEATS).sort((a, b) => b.length - a.length);
 const STATES = Object.keys(CAP).sort((a, b) => b.length - a.length);
+const STATE_COUNTY_KEYS: Record<string, string[]> = Object.fromEntries(
+  Object.entries(STATE_COUNTIES).map(([st, map]) => [st, Object.keys(map).sort((a, b) => b.length - a.length)]),
+);
 
 const titleCase = (s: string) => s.replace(/\b\w/g, (x) => x.toUpperCase());
 const txt = (v: unknown) => String(v == null ? "" : v).trim();
@@ -247,10 +252,37 @@ function courtFromPassage(passage?: string): string {
   if (!court) return "";
   if (/supreme court of colorado/i.test(court)) return "Colorado Supreme Court";
   if (/colorado court of appeals/i.test(court)) return "Colorado Court of Appeals";
+  if (/utah supreme court|supreme court of utah/i.test(court)) return "Utah Supreme Court";
+  if (/court of appeals of utah|utah court of appeals/i.test(court)) return "Court of Appeals of Utah";
+  if (/wyoming supreme court|supreme court of wyoming/i.test(court)) return "Wyoming Supreme Court";
+  if (/new mexico supreme court|supreme court of new mexico/i.test(court)) return "New Mexico Supreme Court";
+  if (/new mexico court of appeals|court of appeals of new mexico/i.test(court)) return "New Mexico Court of Appeals";
+  if (/supreme court of kansas|kansas supreme court/i.test(court)) return "Supreme Court of Kansas";
+  if (/court of appeals of kansas|kansas court of appeals/i.test(court)) return "Court of Appeals of Kansas";
+  if (/supreme court of oklahoma|oklahoma supreme court/i.test(court)) return "Supreme Court of Oklahoma";
+  if (/court of civil appeals of oklahoma/i.test(court)) return "Court of Civil Appeals of Oklahoma";
+  if (/court of criminal appeals of oklahoma/i.test(court)) return "Court of Criminal Appeals of Oklahoma";
+  if (/california supreme court|supreme court of california/i.test(court)) return "California Supreme Court";
+  if (/california court of appeal/i.test(court)) return "California Court of Appeal";
+  if (/new york court of appeals|court of appeals of (?:the state of )?new york/i.test(court)) return "New York Court of Appeals";
+  if (/appellate division.*new york/i.test(court)) return "Appellate Division of the Supreme Court of the State of New York";
+  if (/texas supreme court|supreme court of texas/i.test(court)) return "Texas Supreme Court";
+  if (/court of criminal appeals of texas/i.test(court)) return "Court of Criminal Appeals of Texas";
+  if (/court of appeals of texas|texas court of appeals/i.test(court)) return "Court of Appeals of Texas";
+  if (/supreme court of florida|florida supreme court/i.test(court)) return "Supreme Court of Florida";
+  if (/district court of appeal of florida|florida district court of appeal/i.test(court)) return "District Court of Appeal of Florida";
   if (/supreme court of the united states/i.test(court)) return "Supreme Court of the United States";
   const circuit = court.match(/court of appeals for the ([a-z]+) circuit/i);
   if (circuit) return `United States Court of Appeals for the ${titleCase(circuit[1])} Circuit`;
   if (/district court for the district of colorado/i.test(court)) return "U.S. District Court, D. Colo.";
+  const dist = court.match(/district court for the (?:([a-z]+)\s+)?district of ([a-z ]+)/i);
+  if (dist) {
+    const st = STATES.find((n) => dist[2].trim().toLowerCase() === n);
+    if (st) {
+      const side = dist[1] ? `${titleCase(dist[1])} ` : "";
+      return `U.S. District Court, ${side}District of ${titleCase(st)}`;
+    }
+  }
   return "";
 }
 
@@ -284,28 +316,48 @@ export function citeType(c: Citation): string {
   return "Authority";
 }
 
-/** The Colorado county a passage was decided in, as a seat key ("boulder", "el paso"). */
-function findCounty(text: string): string | null {
+/** The county, parish, or borough a passage was decided in for a given state key ("colorado", "california", …). */
+function findCounty(text: string, stateKey = "colorado"): string | null {
   if (!text) return null;
   const t = text.toLowerCase();
+  if (stateKey === "colorado") {
+    const pats = [
+      /district court (?:of|for|in) (?:the )?(?:city and )?(?:county of )?([a-z ]+?) county/,
+      /(?:appeal|certiorari) (?:from|to) the [a-z ]*?court (?:of|for|in) ([a-z ]+?) county/,
+      /([a-z]+(?: [a-z]+)?) county district court/,
+      /county court (?:of|for|in) ([a-z ]+?) county/,
+      /city and county of (denver|broomfield)/,
+      /([a-z]+(?: [a-z]+)?) county/,
+    ];
+    for (const re of pats) {
+      const m = t.match(re);
+      if (m) {
+        const w = m[1].trim();
+        const k = CNAMES.find((n) => w === n || w.endsWith(" " + n));
+        if (k) return k;
+      }
+    }
+    const jd = t.match(/(\d{1,2})(?:st|nd|rd|th) judicial district/);
+    if (jd && JD[+jd[1]]) return JD[+jd[1]];
+    return null;
+  }
+  const keys = STATE_COUNTY_KEYS[stateKey];
+  if (!keys || !keys.length) return null;
   const pats = [
-    /district court (?:of|for|in) (?:the )?(?:city and )?(?:county of )?([a-z ]+?) county/,
-    /(?:appeal|certiorari) (?:from|to) the [a-z ]*?court (?:of|for|in) ([a-z ]+?) county/,
-    /([a-z]+(?: [a-z]+)?) county district court/,
-    /county court (?:of|for|in) ([a-z ]+?) county/,
-    /city and county of (denver|broomfield)/,
-    /([a-z]+(?: [a-z]+)?) county/,
+    /(?:superior|district|circuit|supreme|county|family|probate|trial) court (?:of|for|in) (?:the )?(?:county|parish|borough) of ([a-z][a-z\-'. ]+?)(?:[,;.)]|$)/,
+    /(?:county|parish|borough) of ([a-z][a-z\-'. ]+?)(?:[,;.)]|$)/,
+    /([a-z][a-z\-'. ]+?) (?:county|parish|borough) (?:superior|district|circuit|supreme|county|family|probate) court/,
+    /(?:appeal|certiorari|error) (?:from|to) the [a-z ]*?court (?:of|for|in) ([a-z][a-z\-'. ]+?) (?:county|parish|borough)/,
+    /([a-z]+(?:[- ][a-z]+){0,2}) (?:county|parish|borough)\b/,
   ];
   for (const re of pats) {
     const m = t.match(re);
     if (m) {
-      const w = m[1].trim();
-      const k = CNAMES.find((n) => w === n || w.endsWith(" " + n));
+      const w = m[1].replace(/[.,;:]+$/g, "").trim();
+      const k = keys.find((n) => w === n || w.endsWith(" " + n));
       if (k) return k;
     }
   }
-  const jd = t.match(/(\d{1,2})(?:st|nd|rd|th) judicial district/);
-  if (jd && JD[+jd[1]]) return JD[+jd[1]];
   return null;
 }
 
@@ -315,8 +367,8 @@ export function locate(c: Citation): Location {
   const t = kind + " " + txt(c.type).toLowerCase();
   const court = courtName(c);
   const lc = court.toLowerCase();
-  const fed =
-    /federal/.test(kind) || /u\.s\.c|cfr/i.test([c.id, c.title, c.citation].filter(Boolean).join(" "));
+  const hay = [c.id, c.title, c.citation].filter(Boolean).join(" ");
+  const fed = /federal/.test(kind) || USC.test(hay) || CFR.test(hay);
 
   if (t.includes("statute") || t.includes("regulation") || t.includes("cfr") || /c\.r\.s\./i.test(txt(c.id))) {
     return fed
@@ -366,9 +418,32 @@ export function locate(c: Citation): Location {
     // The record names no county: the authority sits at the seat of its deciding court.
     return { key: "denver", ll: DENVER, label: courtLabel, cat: "state", court };
   }
-  const st = STATES.find((n) => lc.includes(n));
-  if (st)
-    return { key: "st:" + st, ll: CAP[st], label: `${court.slice(0, 48)} (${titleCase(st)})`, cat: "federal", court };
+  const st =
+    STATES.find((n) => lc.includes(n)) ||
+    (!txt(c.court) ? STATES.find((n) => (txt(c.title) + " " + txt(c.id)).toLowerCase().includes(n)) : undefined);
+  if (st) {
+    const isFedCourt = /\b(?:u\.?s\.?\s*district|united\s+states\s+district|bankruptcy|federal)\b/i.test(lc);
+    const k = findCounty(txt(c.origin_text) + " " + txt(c.passage) + " " + txt(c.court), st);
+    if (k && STATE_COUNTIES[st]?.[k]) {
+      const coords = STATE_COUNTIES[st][k];
+      const unit = st === "louisiana" ? "Parish" : st === "alaska" ? "Borough" : "County";
+      return {
+        key: `c:${st}:${k}`,
+        ll: coords,
+        label: `${titleCase(k)} ${unit}, ${titleCase(st)} → ${court.slice(0, 48)}`,
+        cat: "county",
+        court,
+        up: true,
+      };
+    }
+    return {
+      key: "st:" + st,
+      ll: CAP[st],
+      label: `${court.slice(0, 48)} (${titleCase(st)})`,
+      cat: isFedCourt ? "federal" : "state",
+      court,
+    };
+  }
   return { key: "denver", ll: DENVER, label: "Colorado courts (Denver)", cat: "state", court };
 }
 

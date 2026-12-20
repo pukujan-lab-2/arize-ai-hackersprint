@@ -43,6 +43,25 @@ COURT_META: dict[str, tuple[str, str, str]] = {
     "ca11": ("us-fed-11", "appellate", "United States Court of Appeals for the Eleventh Circuit"),
     "cadc": ("us-fed-dc", "appellate", "United States Court of Appeals for the District of Columbia Circuit"),
     "cafc": ("us-fed-cafc", "appellate", "United States Court of Appeals for the Federal Circuit"),
+    "utah": ("us-ut", "supreme_court", "Utah Supreme Court"),
+    "utahctapp": ("us-ut", "appellate", "Court of Appeals of Utah"),
+    "wyo": ("us-wy", "supreme_court", "Wyoming Supreme Court"),
+    "nm": ("us-nm", "supreme_court", "New Mexico Supreme Court"),
+    "nmctapp": ("us-nm", "appellate", "New Mexico Court of Appeals"),
+    "kan": ("us-ks", "supreme_court", "Supreme Court of Kansas"),
+    "kanctapp": ("us-ks", "appellate", "Court of Appeals of Kansas"),
+    "okla": ("us-ok", "supreme_court", "Supreme Court of Oklahoma"),
+    "oklacivapp": ("us-ok", "appellate", "Court of Civil Appeals of Oklahoma"),
+    "oklacrimapp": ("us-ok", "appellate", "Court of Criminal Appeals of Oklahoma"),
+    "cal": ("us-ca", "supreme_court", "California Supreme Court"),
+    "calctapp": ("us-ca", "appellate", "California Court of Appeal"),
+    "ny": ("us-ny", "supreme_court", "New York Court of Appeals"),
+    "nyappdiv": ("us-ny", "appellate", "Appellate Division of the Supreme Court of the State of New York"),
+    "tex": ("us-tx", "supreme_court", "Texas Supreme Court"),
+    "texcrimapp": ("us-tx", "supreme_court", "Court of Criminal Appeals of Texas"),
+    "texapp": ("us-tx", "appellate", "Court of Appeals of Texas"),
+    "fla": ("us-fl", "supreme_court", "Supreme Court of Florida"),
+    "fladistctapp": ("us-fl", "appellate", "District Court of Appeal of Florida"),
 }
 
 _DATE_PAT = re.compile(r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}")
@@ -127,7 +146,46 @@ def parse_atom_opinions(xml_text: str, court: str, fallback_date: str = "") -> l
     return out
 
 
-def write_recent_opinions(records: list[dict], court: str, base: str, ws: str, key: str) -> int:
+def source_prefix_for(order: str = "dateFiled desc", query: str = "") -> str:
+    """Choose a distinct sync_state source prefix so landmark/topic backfills never overwrite recent sync dates."""
+    if (query or "").strip():
+        return "topic"
+    if "citecount" in (order or "").lower():
+        return "landmark"
+    return "opinions"
+
+
+def build_atom_feed_url(court: str, order: str = "dateFiled desc", query: str = "") -> str:
+    params: dict[str, str] = {"type": "o", "court": court, "order_by": order or "dateFiled desc"}
+    if (query or "").strip():
+        params["q"] = query.strip()
+    return f"{CL_FEED}?{urllib.parse.urlencode(params)}"
+
+
+def _fetch_atom_feed(url: str, timeout: int = 25, retries: int = 2) -> str:
+    import time as _time
+
+    last_err: Exception | None = None
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(url, headers={"User-Agent": "precedent-sync/1.0"})
+        try:
+            return urllib.request.urlopen(req, timeout=timeout).read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            last_err = e
+            if e.code in (429, 500, 502, 503, 504) and attempt < retries:
+                _time.sleep(1.5 * (attempt + 1))
+                continue
+            raise
+        except Exception as e:
+            last_err = e
+            if attempt < retries:
+                _time.sleep(1.0 * (attempt + 1))
+                continue
+            raise
+    raise last_err  # type: ignore[misc]
+
+
+def write_recent_opinions(records: list[dict], court: str, base: str, ws: str, key: str, source_prefix: str = "opinions") -> int:
     """Idempotently write recent CourtListener Atom opinions into Octo `legal_graph`."""
     ensure_tables(base, ws, key)
     newest = max((r["decided_on"] for r in records), default="")
@@ -190,7 +248,7 @@ def write_recent_opinions(records: list[dict], court: str, base: str, ws: str, k
           record_count = EXCLUDED.record_count,
           last_synced_at = now()
         """,
-        [f"courtlistener:opinions:{court}", jur, newest or "latest", len(records)],
+        [f"courtlistener:{source_prefix}:{court}", jur, newest or "latest", len(records)],
     )
     return len(records)
 
@@ -339,6 +397,9 @@ def main(argv=None) -> int:
     ap.add_argument("--sync-courts", action="store_true", help="sync public CourtListener court hierarchy CSV")
     ap.add_argument("--sync-recent-opinions", action="store_true", help="sync recent opinions from public CourtListener Atom feeds (no API key)")
     ap.add_argument("--courts", default="colo,coloctapp,scotus,ca10", help="comma-separated court IDs for --sync-recent-opinions")
+    ap.add_argument("--order", default="dateFiled desc", help="CourtListener Atom feed ordering (e.g. 'dateFiled desc' or 'citeCount desc')")
+    ap.add_argument("--query", default="", help="optional CourtListener search query filter (e.g. 'search warrant')")
+    ap.add_argument("--sleep", type=float, default=0.35, help="seconds to pause between Atom feed requests")
     ap.add_argument("--limit", type=int, default=0)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
@@ -375,21 +436,30 @@ def main(argv=None) -> int:
             print(f"synced {n} courts into legal_graph.court_hierarchy ({release_label})")
 
     if args.sync_recent_opinions:
-        for court in [c.strip() for c in args.courts.split(",") if c.strip()]:
-            url = f"{CL_FEED}?type=o&court={urllib.parse.quote(court)}&order_by=dateFiled+desc"
-            req = urllib.request.Request(url, headers={"User-Agent": "precedent-sync/1.0"})
-            xml_text = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "replace")
+        import time as _time
+
+        prefix = source_prefix_for(args.order, args.query)
+        courts = [c.strip() for c in args.courts.split(",") if c.strip()]
+        for idx, court in enumerate(courts):
+            if idx > 0 and args.sleep > 0:
+                _time.sleep(args.sleep)
+            url = build_atom_feed_url(court, order=args.order, query=args.query)
+            try:
+                xml_text = _fetch_atom_feed(url)
+            except Exception as exc:
+                print(f"WARN: failed fetching {court} ({prefix}): {exc}", file=sys.stderr, flush=True)
+                continue
             recs = parse_atom_opinions(xml_text, court)
             if args.limit > 0:
                 recs = recs[: args.limit]
             newest = max((r["decided_on"] for r in recs), default="")
-            print(f"parsed {len(recs)} recent opinions for {court} (newest={newest})")
+            print(f"parsed {len(recs)} {prefix} opinions for {court} (newest={newest})", flush=True)
             if args.dry_run:
                 for r in recs[:3]:
                     print(f"  {r['decided_on']} | {r['case_name'][:72]}")
             else:
-                n = write_recent_opinions(recs, court, base, ws, key)
-                print(f"synced {n} opinions for {court} (newest={newest})")
+                n = write_recent_opinions(recs, court, base, ws, key, source_prefix=prefix)
+                print(f"synced {n} {prefix} opinions for {court} (newest={newest})", flush=True)
     return 0
 
 
