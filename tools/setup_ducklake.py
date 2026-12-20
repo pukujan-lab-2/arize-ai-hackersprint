@@ -130,10 +130,15 @@ def verify_query(client: OctoAnalyticsClient, spec_slug: str = "corpus-by-jurisd
     target = next((s for s in specs if s.get("slug") == spec_slug), None)
     if not target:
         raise RuntimeError(f"Spec not found: {spec_slug}")
+    ds_by_slug = {s["slug"]: s["dataset"] for s in QUERY_SPECS}
     submitted = client.request(
         "POST",
         f"/workspaces/{client.ws}/analytics/queries",
-        {"idempotencyKey": f"verify-{spec_slug}-{uuid.uuid4().hex[:8]}", "specId": target["specId"]},
+        {
+            "idempotencyKey": f"verify-{spec_slug}-{uuid.uuid4().hex[:8]}",
+            "dataset": target.get("dataset") or ds_by_slug[spec_slug],
+            "querySpec": target["specId"],
+        },
     )
     job_id = (submitted.get("job") or {}).get("id")
     if not job_id:
@@ -173,10 +178,11 @@ def main() -> int:
         return 0
 
     exports = ensure_exports(client)
-    specs = ensure_specs(client)
-    out: dict = {"exports": [e.get("dataset") for e in exports], "specs": [s.get("slug") for s in specs]}
+    out: dict = {"exports": [e.get("dataset") for e in exports]}
     if args.run_now:
         out["snapshots"] = run_exports(client, exports)
+    specs = ensure_specs(client)
+    out["specs"] = [s.get("slug") for s in specs]
     if args.verify:
         out["verify"] = verify_query(client, "corpus-by-jurisdiction")
     print(json.dumps(out, indent=2))
