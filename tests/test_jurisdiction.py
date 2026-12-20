@@ -368,3 +368,119 @@ def test_drafter_and_repair_prompts_avoid_robotic_unknown_label(monkeypatch, tmp
     assert "natural English" in seen_sys[0]
     assert "state UNKNOWN if unsupported" not in seen_sys[1]
     assert "plain English" in seen_sys[1]
+
+
+def test_live_scoped_fetches_internal_exception_subsection_and_cross_ref_work(monkeypatch):
+    from app import octo_retriever
+
+    monkeypatch.setenv("OCTO_API_KEY", "test-key")
+    monkeypatch.setenv("OCTO_MODE", "live")
+    monkeypatch.setattr(octo_retriever, "_truth_warnings", lambda _ids: {})
+
+    stay_a = (
+        "11 U.S.C. § 362 | Automatic stay | U.S. Code (2026-12-20) (a) Except as provided in subsection (b) of this section, a petition operates as a stay."
+    )
+    stay_b = "11 U.S.C. § 362 | Automatic stay | U.S. Code (2026-12-20) (b) The filing of a petition does not operate as a stay of a criminal action."
+    fair_use = "17 U.S.C. § 107 | Fair use | U.S. Code (2026-12-20) Notwithstanding the provisions of sections 106 and 106A, fair use is not an infringement."
+    sec_106 = "17 U.S.C. § 106 | Exclusive rights | U.S. Code (2026-12-20) Subject to sections 107 through 122, the owner has exclusive rights."
+
+    def fake_sql(sql, params=None, timeout=8):
+        if "c.ord BETWEEN 1 AND 3" in sql:
+            return [{"work_id": "11 U.S.C. § 362", "chunk_id": "usc:11:362:1", "ord": 1, "body": stay_b}]
+        if "WHERE e.work_id = ANY($1) AND c.ord = 0" in sql and "w.case_name" in sql:
+            return [
+                {
+                    "work_id": "17 U.S.C. § 106",
+                    "case_name": "Exclusive rights",
+                    "court_id": "U.S. Congress",
+                    "decided_on": "2026-12-20",
+                    "ext_ids": {},
+                    "jurisdiction": "us",
+                    "authority_level": "statute",
+                    "node_type": "node:statute",
+                    "chunk_id": "usc:17:106:0",
+                    "ord": 0,
+                    "char_start": 0,
+                    "char_end": 80,
+                    "body": sec_106,
+                }
+            ]
+        return [
+            {
+                "chunk_id": "usc:11:362:0",
+                "ord": 0,
+                "work_id": "11 U.S.C. § 362",
+                "case_name": "Automatic stay",
+                "court_id": "U.S. Congress",
+                "decided_on": "2026-12-20",
+                "ext_ids": {},
+                "jurisdiction": "us",
+                "authority_level": "statute",
+                "node_type": "node:statute",
+                "char_start": 0,
+                "char_end": 90,
+                "score": 0.20,
+                "body": stay_a,
+            },
+            {
+                "chunk_id": "usc:17:107:0",
+                "ord": 0,
+                "work_id": "17 U.S.C. § 107",
+                "case_name": "Fair use",
+                "court_id": "U.S. Congress",
+                "decided_on": "2026-12-20",
+                "ext_ids": {},
+                "jurisdiction": "us",
+                "authority_level": "statute",
+                "node_type": "node:statute",
+                "char_start": 0,
+                "char_end": 90,
+                "score": 0.15,
+                "body": fair_use,
+            },
+        ]
+
+    monkeypatch.setattr(octo_retriever, "_octo_sql", fake_sql)
+    res = octo_retriever._live_scoped("bankruptcy fair use", ["us"])
+    stay = next(item for item in res if item["work_id"] == "11 U.S.C. § 362")
+    assert "[Cross-referenced exception]" in stay["text"]
+    assert "does not operate as a stay" in stay["text"]
+    assert [p["chunk_id"] for p in stay["passages"]] == ["usc:11:362:0", "usc:11:362:1"]
+
+    xref = next((item for item in res if item["work_id"] == "17 U.S.C. § 106"), None)
+    assert xref is not None
+    assert xref["provenance"] == "cross-reference"
+
+
+def test_setup_ducklake_idempotent_exports_and_specs():
+    import setup_ducklake
+
+    class FakeClient:
+        ws = "ws-1"
+
+        def __init__(self):
+            self.exports = [{"id": "e1", "dataset": "precedent-works"}]
+            self.specs = [{"specId": "s1", "slug": "corpus-by-jurisdiction"}]
+            self.created_exports = []
+            self.created_specs = []
+
+        def request(self, method, path, body=None, timeout=20):
+            if method == "GET" and path.endswith("/analytics/exports"):
+                return {"exports": self.exports}
+            if method == "POST" and path.endswith("/analytics/exports"):
+                self.created_exports.append(body["dataset"])
+                return {"export": {"id": f"e-{body['dataset']}", "dataset": body["dataset"]}}
+            if method == "GET" and path.endswith("/analytics/specs"):
+                return {"specs": self.specs}
+            if method == "POST" and path.endswith("/analytics/specs"):
+                self.created_specs.append(body["slug"])
+                return {"spec": {"specId": f"s-{body['slug']}", "slug": body["slug"]}}
+            raise AssertionError(f"unexpected {method} {path}")
+
+    fake = FakeClient()
+    exps = setup_ducklake.ensure_exports(fake)
+    specs = setup_ducklake.ensure_specs(fake)
+    assert len(exps) == 3
+    assert fake.created_exports == ["precedent-sync-state", "precedent-folio-concepts"]
+    assert len(specs) == 2
+    assert fake.created_specs == ["sync-freshness-summary"]

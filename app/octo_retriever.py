@@ -130,6 +130,23 @@ _STATUTE_LEAD_SQL = (
     "ORDER BY e.work_id, c.chunk_id"
 )
 
+_STATUTE_SUBS_SQL = (
+    "SELECT e.work_id, c.chunk_id, c.ord, left(c.body, 1100) AS body "
+    "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) "
+    "WHERE e.work_id = ANY($1) AND c.ord BETWEEN 1 AND 3 "
+    "ORDER BY e.work_id, c.ord"
+)
+
+_CROSS_REF_WORKS_SQL = (
+    "SELECT DISTINCT ON (e.work_id) e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
+    "w.jurisdiction, w.authority_level, w.node_type, c.chunk_id, c.ord, c.char_start, c.char_end, "
+    "left(c.body, 1200) AS body "
+    "FROM legal_graph.work w JOIN legal_graph.expression e ON e.work_id = w.work_id "
+    "JOIN legal_graph.chunk c USING (expr_id) "
+    "WHERE e.work_id = ANY($1) AND c.ord = 0 "
+    "ORDER BY e.work_id, c.chunk_id"
+)
+
 # High-frequency structural/legal words that blow up full-text OR scans when jurisdiction is already filtered in SQL.
 _FTS_NOISE = frozenset(
     "federal state states part section sections rule rules requirement requirements code statute statutes cfr usc crs "
@@ -214,6 +231,78 @@ def _merge_statute_lead(lead_body, orig_body):
     return f"{lead}\n\n[Matched subsection]\n{orig}" if orig else lead
 
 
+def _is_statute_or_reg(item):
+    return item.get("authority_level") in ("statute", "regulation") or item.get("node_type") in ("node:statute", "node:regulation")
+
+
+def _strip_shared_header(ref_body, target_body):
+    orig = (target_body or "").lstrip()
+    m = re.match(r"^([^|\n]+\|[^|\n]+\|\s*(?:[^\n(]+(?:\([^)]*\))?|[A-Za-z0-9 .\-]+?\b\d{4})\s*)", orig)
+    if m and (ref_body or "").startswith(m.group(1).rstrip()):
+        orig = orig[len(m.group(1)) :].lstrip()
+    return orig
+
+
+def _statute_internal_exceptions(reqs):
+    """Fetch later chunks (ord 1..3) matching internal exception cues like 'except as provided in subsection (b)'."""
+    if not reqs:
+        return {}
+    work_ids = list(dict.fromkeys(wid for wid, _ in reqs))
+    try:
+        rows = _octo_sql(_STATUTE_SUBS_SQL, [work_ids], timeout=4) or []
+    except Exception:
+        return {}
+    by_work: dict[str, list[dict]] = {}
+    for r in rows:
+        if r.get("work_id") and r.get("chunk_id") and r.get("body"):
+            by_work.setdefault(str(r["work_id"]), []).append(r)
+    out: dict[str, dict] = {}
+    for wid, marker in reqs:
+        if wid in out:
+            continue
+        pat = re.compile(rf"(?<!subsection )(?<!paragraph )(?<!clause )(?:^|[\s\n]){re.escape(marker)}(?:[\s(])", re.I)
+        for ch in by_work.get(wid, []):
+            stripped = _strip_shared_header(ch["body"], ch["body"])
+            if pat.search(ch["body"]) or pat.search(stripped):
+                out[wid] = {"chunk_id": ch["chunk_id"], "body": ch["body"], "marker": marker}
+                break
+    return out
+
+
+def _fetch_cross_ref_works(dst_ids, floor_score):
+    """Fetch opening chunks for cross-referenced statutory/regulatory sections (bounded, best-effort)."""
+    if not dst_ids:
+        return []
+    try:
+        rows = _octo_sql(_CROSS_REF_WORKS_SQL, [dst_ids[:4]], timeout=4) or []
+    except Exception:
+        return []
+    out = []
+    for idx, r in enumerate(rows[:3]):
+        ext = r.get("ext_ids") or {}
+        out.append(
+            {
+                "chunk_id": r["chunk_id"],
+                "ord": r.get("ord", 0),
+                "work_id": r["work_id"],
+                "case_name": r.get("case_name") or r["work_id"],
+                "court": r.get("court_id") or "",
+                "date": (r.get("decided_on") or "")[:10],
+                "url": ext.get("html") or "",
+                "jurisdiction": r.get("jurisdiction"),
+                "authority_level": r.get("authority_level"),
+                "node_type": r.get("node_type"),
+                "char_start": r.get("char_start"),
+                "char_end": r.get("char_end"),
+                "score": round(max(0.01, floor_score - 0.01 * (idx + 1)), 6),
+                "bm25": 0.0,
+                "provenance": "cross-reference",
+                "text": r["body"],
+            }
+        )
+    return out
+
+
 def _live_scoped(question, jurisdiction_scope=None):
     """Precision-first AND -> OR Octo full-text search with optional jurisdiction filtering and truth warnings."""
     key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
@@ -296,12 +385,7 @@ def _live_scoped(question, jurisdiction_scope=None):
             seen_w.add(p["work_id"])
             uniq.append(p)
     warnings = _truth_warnings([p["work_id"] for p in uniq[:12]])
-    lead_ids = [
-        p["work_id"]
-        for p in uniq[:14]
-        if (p.get("authority_level") in ("statute", "regulation") or p.get("node_type") in ("node:statute", "node:regulation"))
-        and p.get("ord") not in (None, 0)
-    ]
+    lead_ids = [p["work_id"] for p in uniq[:14] if _is_statute_or_reg(p) and p.get("ord") not in (None, 0)]
     leads = _statute_leads(lead_ids) if lead_ids else {}
     for p in uniq:
         if p["work_id"] in warnings:
@@ -314,6 +398,51 @@ def _live_scoped(question, jurisdiction_scope=None):
                 {"chunk_id": lead["chunk_id"], "text": lead["body"]},
                 {"chunk_id": p["chunk_id"], "text": orig_body},
             ]
+    # Fetch referenced internal exception subsections (e.g. "except as provided in subsection (b)") for top statutes.
+    from app import grounding as _grounding
+
+    sub_reqs = []
+    for p in uniq[:5]:
+        if not _is_statute_or_reg(p):
+            continue
+        txt = p.get("text") or ""
+        for marker in _grounding.extract_internal_exception_subsections(txt):
+            # Skip if this subsection heading already appears in the merged text.
+            already = re.search(rf"(?<!subsection )(?<!paragraph )(?<!clause )(?:\n|\]\n|\d{{4}}\s|\)\s){re.escape(marker)}(?:[\s(])", txt, re.I)
+            if not already:
+                sub_reqs.append((p["work_id"], marker))
+                break
+    sub_hits = _statute_internal_exceptions(sub_reqs) if sub_reqs else {}
+    for p in uniq[:5]:
+        hit = sub_hits.get(p["work_id"])
+        if not hit:
+            continue
+        existing_cids = {ch.get("chunk_id") for ch in (p.get("passages") or [])}
+        if hit["chunk_id"] in existing_cids:
+            continue
+        orig_body = p.get("text") or ""
+        if not p.get("passages"):
+            p["passages"] = [{"chunk_id": p["chunk_id"], "text": orig_body}]
+        p["passages"].append({"chunk_id": hit["chunk_id"], "text": hit["body"]})
+        trimmed = _strip_shared_header(orig_body, hit["body"])[:750].rstrip()
+        p["text"] = f"{orig_body.rstrip()}\n\n[Cross-referenced exception]\n{trimmed}"
+
+    # Fetch cross-referenced statutory sections (e.g. "sections 106 and 106A", "§ 478.94") not already retrieved.
+    xref_ids: list[str] = []
+    for p in uniq[:5]:
+        if not _is_statute_or_reg(p):
+            continue
+        for edge in _grounding.extract_cross_references(p.get("text") or "", p["work_id"]):
+            dst = edge["dst_work"]
+            if dst not in seen_w and dst not in xref_ids:
+                xref_ids.append(dst)
+    if xref_ids:
+        top5_floor = min((float(p.get("score") or 0.0) for p in uniq[:5]), default=0.1)
+        extras = _fetch_cross_ref_works(xref_ids, top5_floor)
+        for ex in extras:
+            if ex["work_id"] not in seen_w:
+                seen_w.add(ex["work_id"])
+                uniq.append(ex)
     return uniq
 
 
