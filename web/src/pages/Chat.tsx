@@ -37,6 +37,7 @@ import EvidenceList from "@/components/EvidenceList";
 import Memo from "@/components/Memo";
 import CheckPopover from "@/components/CheckPopover";
 import ExportMenu from "@/components/ExportMenu";
+import JurisdictionBar from "@/components/JurisdictionBar";
 import PrintReport from "@/components/PrintReport";
 import VoiceMode, { type VoiceReply } from "@/components/VoiceMode";
 import QuestionBank from "@/components/QuestionBank";
@@ -53,8 +54,9 @@ import { useNarration } from "@/hooks/use-narration";
 import { useTour } from "@/hooks/use-tour";
 import { useMedia, useWide } from "@/hooks/use-wide";
 import { pathLine, plainText, tourPlan } from "@/map/tour";
-import { AskRefused, STAGE_PLAN, STAGE_WORDS, ask, loadRunResult, warmEngine, type AskTick, type Source, type StageTick } from "@/lib/api";
+import { AskRefused, STAGE_PLAN, STAGE_WORDS, ask, loadJurisdictionCounts, loadRunResult, warmEngine, type AskTick, type Source, type StageTick } from "@/lib/api";
 import { citeType, locate, type Citation, type RunResult } from "@/lib/citations";
+import { COVERED_JURISDICTIONS, detectJurisdictionInText, isCoveredJurisdiction, needsStateClarification } from "@/lib/jurisdictions";
 import { seconds, toRetrieval } from "@/lib/runs";
 import { speechInfo } from "@/lib/speech";
 import { cn } from "@/lib/utils";
@@ -68,7 +70,9 @@ type AssistantTurn = {
   source: Source;
 };
 
-type Turn = { id: string; role: "user"; text: string } | AssistantTurn | { id: string; role: "error"; text: string };
+type ClarifyTurn = { id: string; role: "clarify"; question: string };
+
+type Turn = { id: string; role: "user"; text: string } | AssistantTurn | ClarifyTurn | { id: string; role: "error"; text: string };
 
 const EMPTY_STAGES: StageTick[] = STAGE_PLAN.map((name) => ({ name, state: "waiting", message: "" }));
 
@@ -141,6 +145,11 @@ export default function Chat() {
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<AskTick | null>(null);
   const [lastRunId, setLastRunId] = useState<string | null>(null);
+  const [jurisdiction, setJurisdiction] = useState<string>("auto");
+  const [county, setCounty] = useState<string | null>(null);
+  const [autoSwitched, setAutoSwitched] = useState(false);
+  const [jurCounts, setJurCounts] = useState<Record<string, number>>({});
+  const [pendingClarify, setPendingClarify] = useState<string | null>(null);
   const [mode, setMode] = useState<"chat" | "map">("chat");
   const [mapTurnId, setMapTurnId] = useState<string | null>(null);
 
@@ -186,6 +195,7 @@ export default function Chat() {
   useEffect(() => {
     let live = true;
     void speechInfo().then((info) => live && setLocalVoice(info.localVoice));
+    void loadJurisdictionCounts().then((counts) => live && setJurCounts(counts));
     return () => {
       live = false;
     };
@@ -200,6 +210,10 @@ export default function Chat() {
     setTurns([]);
     setDraft("");
     setLastRunId(null);
+    setJurisdiction("auto");
+    setCounty(null);
+    setAutoSwitched(false);
+    setPendingClarify(null);
     setProgress(null);
     setMode("chat");
     setMapTurnId(null);
@@ -215,9 +229,71 @@ export default function Chat() {
   }, [stopNarration, setParams]);
 
   const askQuestion = useCallback(
-    async (text: string) => {
+    async (
+      text: string,
+      opts?: { jurisdictionOverride?: string; countyOverride?: string | null; skipClarify?: boolean },
+    ) => {
       const asked = text.trim();
       if (!asked) return;
+
+      // If we just asked "Which state?" and the user typed a state name (e.g. "Texas" or "New York"),
+      // apply it and run the original question instead of sending the bare state name as a query.
+      if (pendingClarify && !opts?.skipClarify && !opts?.jurisdictionOverride) {
+        const replyDet = detectJurisdictionInText(asked);
+        if (replyDet && !replyDet.inferredFederal && asked.split(/\s+/).length <= 5) {
+          const original = pendingClarify;
+          setPendingClarify(null);
+          setDraft("");
+          if (isCoveredJurisdiction(replyDet.code)) {
+            setJurisdiction(replyDet.code);
+            setCounty(replyDet.county ?? null);
+            setAutoSwitched(true);
+          }
+          setTurns((current) => [...current, { id: nextId(), role: "user", text: asked }]);
+          void askQuestion(original, {
+            jurisdictionOverride: replyDet.code,
+            countyOverride: replyDet.county ?? null,
+            skipClarify: true,
+          });
+          return;
+        }
+        setPendingClarify(null);
+      }
+
+      const detected = detectJurisdictionInText(asked);
+      let effectiveJur = opts?.jurisdictionOverride ?? jurisdiction;
+      let effectiveCounty = opts?.countyOverride !== undefined ? opts.countyOverride : county;
+
+      if (!opts?.jurisdictionOverride && detected) {
+        if (!detected.inferredFederal) {
+          effectiveJur = detected.code;
+          effectiveCounty = detected.county ?? (detected.code === jurisdiction ? county : null);
+          if (isCoveredJurisdiction(detected.code)) {
+            setJurisdiction(detected.code);
+            setCounty(effectiveCounty ?? null);
+            setAutoSwitched(true);
+          }
+        } else if (effectiveJur === "auto") {
+          effectiveJur = "us";
+          effectiveCounty = null;
+          setJurisdiction("us");
+          setCounty(null);
+          setAutoSwitched(true);
+        }
+      }
+
+      if (!opts?.skipClarify && !opts?.jurisdictionOverride && needsStateClarification(asked, effectiveJur)) {
+        setDraft("");
+        setPendingClarify(asked);
+        setTurns((current) => [
+          ...current,
+          { id: nextId(), role: "user", text: asked },
+          { id: nextId(), role: "clarify", question: asked },
+        ]);
+        return;
+      }
+
+      setPendingClarify(null);
       setBusy(true);
       setDraft("");
       setProgress({
@@ -226,12 +302,22 @@ export default function Chat() {
         draft: "",
         stages: EMPTY_STAGES.map((stage) => ({ ...stage })),
       });
-      setTurns((current) => [...current, { id: nextId(), role: "user", text: asked }]);
+      if (!opts?.skipClarify) {
+        setTurns((current) => [...current, { id: nextId(), role: "user", text: asked }]);
+      }
       try {
         const { runId, result, source } = await ask(asked, {
           prevRunId: lastRunId,
+          jurisdiction: effectiveJur !== "auto" ? effectiveJur : null,
+          county: effectiveCounty,
           onTick: (tick) => setProgress(tick),
         });
+        const resJur = result.jurisdiction?.jurisdiction;
+        if (resJur && isCoveredJurisdiction(resJur) && resJur !== effectiveJur) {
+          setJurisdiction(resJur);
+          setCounty(result.jurisdiction?.county ?? null);
+          setAutoSwitched(true);
+        }
         setLastRunId(runId);
         setTurns((current) => [...current, { id: nextId(), role: "assistant", result, runId, source }]);
         skipRun.current = runId;
@@ -248,7 +334,7 @@ export default function Chat() {
         setProgress(null);
       }
     },
-    [lastRunId, refreshRuns, setParams],
+    [lastRunId, jurisdiction, county, pendingClarify, refreshRuns, setParams],
   );
 
   // The retrieval engine sleeps when idle; start it loading while the reader is still reading the page.
@@ -270,6 +356,12 @@ export default function Chat() {
       const id = nextId();
       const question = (result.question || "").trim();
       setLastRunId(runId);
+      const savedJur = result.jurisdiction?.jurisdiction;
+      if (savedJur && isCoveredJurisdiction(savedJur)) {
+        setJurisdiction(savedJur);
+        setCounty(result.jurisdiction?.county ?? null);
+        setAutoSwitched(false);
+      }
       setTurns(() => [
         ...(question ? [{ id: `${id}-q`, role: "user" as const, text: question }] : []),
         { id, role: "assistant" as const, result, runId, source },
@@ -315,6 +407,7 @@ export default function Chat() {
   const voiceReply = useMemo<VoiceReply>(() => {
     const last = turns[turns.length - 1];
     if (!last || last.role === "user") return null;
+    if (last.role === "clarify") return { id: last.id, lines: ["Which state are you asking about?"] };
     if (last.role === "error") return { id: last.id, lines: [last.text] };
     const lines = tourPlan(last.result)
       .filter((step) => step.section === "Short answer")
@@ -589,7 +682,7 @@ export default function Chat() {
                     memo, its sources, and a map of where the law sits.
                   </p>
                   <div className="mt-8">
-                    <QuestionBank onAsk={(question) => void askQuestion(question)} />
+                    <QuestionBank jurisdiction={jurisdiction} onAsk={(question) => void askQuestion(question)} />
                   </div>
                 </div>
               )}
@@ -603,6 +696,62 @@ export default function Chat() {
                           {turn.text}
                         </p>
                       </div>
+                    );
+                  }
+
+                  if (turn.role === "clarify") {
+                    return (
+                      <section
+                        key={turn.id}
+                        className="rounded-2xl border border-border bg-card p-4 animate-in fade-in slide-in-from-bottom-2 duration-300 motion-reduce:animate-none"
+                      >
+                        <p className="text-sm font-medium text-foreground">Which state are you asking about?</p>
+                        <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+                          Rules on this topic vary widely by state. Pick one below (or type a state name) and I&apos;ll search there right away.
+                        </p>
+                        <div className="mt-3 flex flex-wrap gap-1.5">
+                          {COVERED_JURISDICTIONS.filter((opt) => opt.code !== "us").map((opt) => (
+                            <button
+                              key={opt.code}
+                              type="button"
+                              disabled={busy}
+                              onClick={() => {
+                                setJurisdiction(opt.code);
+                                setCounty(null);
+                                setAutoSwitched(false);
+                                void askQuestion(turn.question, { jurisdictionOverride: opt.code, countyOverride: null, skipClarify: true });
+                              }}
+                              className="rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                            >
+                              {opt.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setJurisdiction("us");
+                              setCounty(null);
+                              setAutoSwitched(false);
+                              void askQuestion(turn.question, { jurisdictionOverride: "us", countyOverride: null, skipClarify: true });
+                            }}
+                            className="rounded-full border border-border bg-background px-3 py-1 text-xs font-medium text-foreground transition-colors hover:border-foreground/30 hover:bg-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                          >
+                            Federal
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => {
+                              setPendingClarify(null);
+                              void askQuestion(turn.question, { jurisdictionOverride: "auto", countyOverride: null, skipClarify: true });
+                            }}
+                            className="rounded-full border border-border/70 bg-muted/60 px-3 py-1 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring disabled:opacity-50"
+                          >
+                            Search all loaded
+                          </button>
+                        </div>
+                      </section>
                     );
                   }
 
@@ -747,6 +896,21 @@ export default function Chat() {
                 submit();
               }}
             >
+              <JurisdictionBar
+                jurisdiction={jurisdiction}
+                county={county}
+                counts={jurCounts}
+                autoSwitched={autoSwitched}
+                onChangeJurisdiction={(next) => {
+                  setJurisdiction(next);
+                  if (next !== jurisdiction) setCounty(null);
+                  setAutoSwitched(false);
+                }}
+                onChangeCounty={(next) => {
+                  setCounty(next);
+                  setAutoSwitched(false);
+                }}
+              />
               <div className="flex items-end gap-2 rounded-[28px] border border-border bg-card py-2 pl-5 pr-2 shadow-lg transition-shadow duration-200 focus-within:shadow-xl focus-within:ring-2 focus-within:ring-ring motion-reduce:transition-none">
                 <textarea
                   ref={inputRef}

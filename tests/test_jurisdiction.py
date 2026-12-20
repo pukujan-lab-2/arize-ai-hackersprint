@@ -180,3 +180,95 @@ def test_state_scoped_retrieval_queries_target_state_first(monkeypatch):
     assert any("w.jurisdiction = $2" in sql for sql, _ in calls)
     assert res and res[0]["jurisdiction"] == "us-ut"
     assert "covered U.S. state and federal" in agents.NO_AUTHORITY
+
+
+@pytest.mark.parametrize(
+    "question,expected_code,expected_inferred_fed",
+    [
+        ("What happens to my home if I file for bankruptcy?", "us", True),
+        ("What are the four fair use factors for copyright?", "us", True),
+        ("What does COPPA require for websites?", "us", True),
+        ("Can a debt collector call me at work under FDCPA?", "us", True),
+        ("Can police search my car in Los Angeles?", "us-ca", False),
+        ("What are the eviction notice rules in Austin?", "us-tx", False),
+        ("Is weed legal in NYC?", "us-ny", False),
+        ("Can I carry a firearm in Miami?", "us-fl", False),
+        ("Search warrant rules in Salt Lake City", "us-ut", False),
+        ("Traffic stop rules in Boulder County", "us-co", False),
+    ],
+)
+def test_detect_federal_topics_and_city_county_hints(question, expected_code, expected_inferred_fed):
+    got = jurisdiction.detect(question)
+    assert got["jurisdiction"] == expected_code
+    assert bool(got.get("inferred_federal")) is expected_inferred_fed
+
+
+def test_resolve_precedence_and_county_handling():
+    # 1. Explicit location in question overrides dropdown
+    r1 = jurisdiction.resolve("What about in New York?", selected_jurisdiction="us-tx", selected_county="Travis")
+    assert r1["jurisdiction"] == "us-ny"
+    assert r1["source"] == "question"
+    assert r1["county"] is None
+
+    # 2. Selected jurisdiction wins over topic-inferred federal (so TX homestead bankruptcy stays TX-scoped)
+    r2 = jurisdiction.resolve("What happens to my home if I file for bankruptcy?", selected_jurisdiction="us-tx", selected_county="Travis")
+    assert r2["jurisdiction"] == "us-tx"
+    assert r2["source"] == "selected"
+    assert r2["county"] == "Travis"
+
+    # 3. Topic-inferred federal applies when chooser is Auto
+    r3 = jurisdiction.resolve("What happens to my home if I file for bankruptcy?", selected_jurisdiction="auto")
+    assert r3["jurisdiction"] == "us"
+    assert r3["source"] == "inferred_federal"
+    assert r3["county"] is None
+
+    # 4. City/county hint extracts county cleanly
+    r4 = jurisdiction.resolve("Warrantless car search in Boulder County", selected_jurisdiction="auto")
+    assert r4["jurisdiction"] == "us-co"
+    assert r4["county"] == "Boulder"
+
+    # 5. Plain auto when nothing matches
+    r5 = jurisdiction.resolve("Explain negligence", selected_jurisdiction=None)
+    assert r5["jurisdiction"] is None
+    assert r5["source"] == "auto"
+
+
+def test_api_ask_passes_jurisdiction_and_county_and_dedupes_separately(monkeypatch, tmp_path):
+    import json
+    import time
+
+    from fastapi.testclient import TestClient
+
+    from app import server
+
+    calls = []
+    (tmp_path / "runs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(server, "ROOT", tmp_path)
+    server._recent_q.clear()
+
+    def fake_run_and_log(question, rid, prev=None, jurisdiction=None, county=None):
+        calls.append((question, rid, jurisdiction, county))
+        d = tmp_path / "runs" / rid
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "result.json").write_text(
+            json.dumps({"run_id": rid, "question": question, "elapsed_s": 0.1, "provider": "fake", "citations": [], "safeguard": {"pass": True}})
+        )
+
+    monkeypatch.setattr(server, "_run_and_log", fake_run_and_log)
+    client = TestClient(server.app)
+
+    r_tx = client.post("/api/ask", json={"question": "homestead foreclosure protections unique-t1", "jurisdiction": "us-tx", "county": "Travis"})
+    assert r_tx.status_code == 200
+    for _ in range(40):
+        if len(calls) >= 1 and not server.limits.run_lock.locked():
+            break
+        time.sleep(0.05)
+    r_co = client.post("/api/ask", json={"question": "homestead foreclosure protections unique-t1", "jurisdiction": "us-co", "county": "Boulder"})
+    assert r_co.status_code == 200
+    assert r_tx.json()["run_id"] != r_co.json()["run_id"]
+    for _ in range(40):
+        if len(calls) >= 2:
+            break
+        time.sleep(0.05)
+    assert any(c[2] == "us-tx" and c[3] == "Travis" for c in calls)
+    assert any(c[2] == "us-co" and c[3] == "Boulder" for c in calls)

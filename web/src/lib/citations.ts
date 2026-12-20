@@ -30,6 +30,16 @@ export type Safeguard = {
   disclaimer?: string;
 };
 
+export type JurisdictionInfo = {
+  jurisdiction?: string | null;
+  label?: string;
+  scope?: string[] | null;
+  explicit?: boolean;
+  inferred_federal?: boolean;
+  source?: string;
+  county?: string | null;
+};
+
 export type RunResult = {
   run_id?: string;
   question?: string;
@@ -40,6 +50,7 @@ export type RunResult = {
   elapsed_s?: number;
   safeguard?: Safeguard;
   followups?: string[];
+  jurisdiction?: JurisdictionInfo | null;
   /** The retrieval record as the run wrote it; `toRetrieval` in `lib/runs` reads it. */
   retrieval?: unknown;
 };
@@ -129,6 +140,8 @@ const SEATS: Record<string, [number, number, string]> = {
 };
 
 // Colorado judicial districts, for citations that name a district instead of a county.
+export const COLORADO_COUNTIES: string[] = Object.keys(SEATS);
+
 const JD: Record<number, string> = {
   1: "jefferson",
   2: "denver",

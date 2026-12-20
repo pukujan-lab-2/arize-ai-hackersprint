@@ -24,6 +24,8 @@ class Model(BaseModel):
 class AskRequest(Model):
     question: Any = None
     prev_run_id: Optional[Any] = None
+    jurisdiction: Optional[Any] = None
+    county: Optional[Any] = None
 
 
 class TtsRequest(Model):

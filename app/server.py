@@ -201,12 +201,20 @@ def ask(request: Request, q: dict = Depends(contracts.body(contracts.AskRequest)
     if not limits.ask_ok(sid, ip):
         return _rl_msg()
     prev_id = str(q.get("prev_run_id") or "")[:40]
+    req_jur_raw = str(q.get("jurisdiction") or "").strip().lower()[:24]
+    req_jur = None if (not req_jur_raw or req_jur_raw == "auto") else req_jur_raw
+    req_county = " ".join(str(q.get("county") or "").split())[:60] or None
     prev = None
     if prev_id and re.fullmatch(r"[\w-]+", prev_id) and (ROOT / "runs" / prev_id / "result.json").exists():
         if sid and sid not in _run_sessions(prev_id):
             return JSONResponse({"error": "follow-up refers to a run from another session"}, 403)
         prev = json.loads((ROOT / "runs" / prev_id / "result.json").read_text())
-    key = re.sub(r"[^a-z0-9 ]", "", question.lower()).strip() + ("|" + prev_id if prev else "")
+    key = (
+        re.sub(r"[^a-z0-9 ]", "", question.lower()).strip()
+        + ("|" + prev_id if prev else "")
+        + ("|j:" + req_jur if req_jur else "")
+        + ("|c:" + req_county.lower() if req_county else "")
+    )
     dd = _recent_q.get(key)
     if dd and time.time() - dd[1] < 600 and (ROOT / "runs" / dd[0] / "result.json").exists():
         _add_session(dd[0], sid)
@@ -233,7 +241,7 @@ def ask(request: Request, q: dict = Depends(contracts.body(contracts.AskRequest)
     def job():
         try:
             limits.pipeline_runs += 1
-            _run_and_log(question, rid, prev)
+            _run_and_log(question, rid, prev, jurisdiction=req_jur, county=req_county)
             try:
                 _ok = not json.loads((ROOT / "runs" / rid / "result.json").read_text()).get("provider", "").startswith("template")
             except Exception:
@@ -380,8 +388,8 @@ llmchain.start_watcher()  # no-op unless LLM_CHAIN is set
 threading.Thread(target=octocache.octo_check, daemon=True).start()  # startup: Octo schema_version must match the repo
 
 
-def _run_and_log(question, rid, prev=None):
-    r = agents.run_pipeline(question, rid, prev)
+def _run_and_log(question, rid, prev=None, jurisdiction=None, county=None):
+    r = agents.run_pipeline(question, rid, prev, jurisdiction=jurisdiction, county=county)
     sg = r["safeguard"]
     rec = acs_board.oio_record(
         f"run-{rid}",
@@ -511,6 +519,15 @@ def _freshness_safe():
         return []
 
 
+def _jurisdictions_safe():
+    try:
+        from app import jurisdiction as _jur
+
+        return _jur.loaded_jurisdictions()
+    except Exception:
+        return {}
+
+
 @app.get("/api/stack", response_model=contracts.AnyObject)
 def stack():
     from app import stats
@@ -556,6 +573,7 @@ def stack():
             "last_source": S["octo_last_source"],
             "corpus": "804,646+ passages (live) / 327,407 in sandbox snapshot",
             "freshness": _freshness_safe(),
+            "jurisdictions": _jurisdictions_safe(),
             "how": "Full-text + incremental vector hybrid search over covered U.S. state and federal authorities.",
         },
         "model": {
