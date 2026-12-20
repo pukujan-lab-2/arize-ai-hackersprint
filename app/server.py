@@ -254,10 +254,16 @@ def run(rid: str):
     r = Run(rid)
     res = r.dir / "result.json"
     pf = r.dir / "partial.txt"
+    result = None
+    if res.exists():
+        try:
+            result = json.loads(res.read_text())
+        except ValueError:  # being written concurrently: caller polls again
+            result = None
     return {
         "events": r.events(),
-        "result": json.loads(res.read_text()) if res.exists() else None,
-        "partial": pf.read_text() if (pf.exists() and not res.exists()) else None,
+        "result": result,
+        "partial": pf.read_text() if (pf.exists() and result is None) else None,
     }
 
 

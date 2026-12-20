@@ -1196,7 +1196,9 @@ def _graph_unavailable(run, question, session, prev, t0, err):
         },
         "error": "graph_data_not_loaded",
     }
-    (run.dir / "result.json").write_text(json.dumps(res, indent=2))
+    _res_tmp = run.dir / "result.json.tmp"
+    _res_tmp.write_text(json.dumps(res, indent=2))
+    _res_tmp.replace(run.dir / "result.json")
     run.event("planner", "done", f"pipeline stopped in {res['elapsed_s']}s - no retrieval path available")
     return res
 
@@ -1317,7 +1319,9 @@ def _run_pipeline(question, run_id, prev=None):
         "retrieval": ret["retrieval"],
         "coverage": ret["coverage"],
     }
-    (run.dir / "result.json").write_text(json.dumps(res, indent=2))
+    _res_tmp = run.dir / "result.json.tmp"
+    _res_tmp.write_text(json.dumps(res, indent=2))
+    _res_tmp.replace(run.dir / "result.json")
     run.event("planner", "done", f"pipeline complete in {res['elapsed_s']}s — safeguard {'PASS' if sg['pass'] else 'FAIL'}")
     return res
 
