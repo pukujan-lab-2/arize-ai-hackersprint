@@ -227,14 +227,44 @@ function sampleResultFor(question: string): RunResult | null {
  * polled for and every tick is reported; without a server the same stages are played against the
  * sample corpus, so the workspace behaves the same way in a preview.
  */
+let jurCountsCache: Record<string, number> | null = null;
+
+/** Live authority counts per jurisdiction from `/api/stack`, cached for the session. */
+export async function loadJurisdictionCounts(): Promise<Record<string, number>> {
+  if (jurCountsCache) return jurCountsCache;
+  try {
+    const raw = (await readJson("/api/stack")) as { octo?: { jurisdictions?: Record<string, unknown> } } | null;
+    const rawMap = raw?.octo?.jurisdictions;
+    if (!rawMap || typeof rawMap !== "object") return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(rawMap)) {
+      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    }
+    jurCountsCache = out;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
 export async function ask(
   question: string,
-  options: { prevRunId?: string | null; onTick?: (tick: AskTick) => void } = {},
+  options: {
+    prevRunId?: string | null;
+    jurisdiction?: string | null;
+    county?: string | null;
+    onTick?: (tick: AskTick) => void;
+  } = {},
 ): Promise<{ runId: string; result: RunResult; source: Source }> {
   const source = await probeSource();
   if (source === "sample") return sampleAsk(question, options);
 
-  const body = options.prevRunId ? { question, prev_run_id: options.prevRunId } : { question };
+  const body: Record<string, string> = { question };
+  if (options.prevRunId) body.prev_run_id = options.prevRunId;
+  if (options.jurisdiction && options.jurisdiction !== "auto") body.jurisdiction = options.jurisdiction;
+  if (options.county && options.jurisdiction && options.jurisdiction !== "auto" && options.jurisdiction !== "us") {
+    body.county = options.county;
+  }
   const started = await fetch("/api/ask", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

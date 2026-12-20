@@ -152,6 +152,153 @@ _FEDERAL_RE = re.compile(
     re.I,
 )
 
+# Unambiguous federal-first legal topics: when no state is named or selected, route to Federal
+# so Colorado's large historical case archive cannot drown out U.S. Code / eCFR / SCOTUS authority.
+_FEDERAL_TOPICS_RE = re.compile(
+    r"\b(?:bankruptcy|chapter\s+(?:7|11|13)|automatic\s+stay|copyrights?|fair\s+use|dmca|coppa|fdcpa|"
+    r"fair\s+debt\s+collection|fcra|title\s+vii|flsa|fmla|sherman\s+act|antitrust|foia|"
+    r"freedom\s+of\s+information|diversity\s+jurisdiction|federal\s+question|habeas\s+corpus|"
+    r"section\s+1983|wiretap\s+act|cfaa)\b",
+    re.I,
+)
+
+# Unambiguous major cities and counties mapped to the 10 covered states.
+CITY_COUNTY_HINTS: dict[str, tuple[str, ...]] = {
+    "us-co": (
+        "colorado springs",
+        "fort collins",
+        "grand junction",
+        "steamboat springs",
+        "boulder county",
+        "eagle county",
+        "mesa county",
+        "garfield county",
+        "boulder",
+        "denver",
+        "pueblo",
+        "aspen",
+        "arapahoe",
+        "larimer",
+        "broomfield",
+        "pitkin",
+    ),
+    "us-ca": (
+        "los angeles",
+        "san francisco",
+        "san diego",
+        "san jose",
+        "sacramento",
+        "oakland",
+        "fresno",
+        "long beach",
+        "santa monica",
+        "beverly hills",
+        "alameda county",
+        "santa clara",
+        "marin county",
+    ),
+    "us-ny": (
+        "new york city",
+        "staten island",
+        "suffolk county",
+        "nassau county",
+        "kings county",
+        "manhattan",
+        "brooklyn",
+        "queens",
+        "bronx",
+        "nyc",
+        "buffalo",
+        "albany",
+        "syracuse",
+        "yonkers",
+        "westchester",
+    ),
+    "us-tx": (
+        "san antonio",
+        "fort worth",
+        "harris county",
+        "travis county",
+        "bexar county",
+        "tarrant county",
+        "collin county",
+        "houston",
+        "dallas",
+        "austin",
+    ),
+    "us-fl": (
+        "fort lauderdale",
+        "st. petersburg",
+        "boca raton",
+        "palm beach",
+        "hillsborough county",
+        "duval county",
+        "miami-dade",
+        "jacksonville",
+        "tallahassee",
+        "miami",
+        "orlando",
+        "tampa",
+        "broward",
+        "pinellas",
+    ),
+    "us-ut": (
+        "salt lake city",
+        "salt lake",
+        "park city",
+        "st. george",
+        "utah county",
+        "davis county",
+        "weber county",
+        "provo",
+        "ogden",
+    ),
+    "us-wy": (
+        "jackson hole",
+        "rock springs",
+        "teton county",
+        "sheridan county",
+        "cheyenne",
+        "casper",
+        "laramie",
+        "gillette",
+        "natrona",
+    ),
+    "us-nm": (
+        "albuquerque",
+        "santa fe",
+        "las cruces",
+        "sandoval county",
+        "bernalillo",
+        "dona ana",
+        "doña ana",
+    ),
+    "us-ks": (
+        "overland park",
+        "kansas city, ks",
+        "johnson county, ks",
+        "sedgwick county",
+        "shawnee county",
+        "wichita",
+        "topeka",
+        "olathe",
+    ),
+    "us-ok": (
+        "oklahoma city",
+        "broken arrow",
+        "tulsa county",
+        "cleveland county",
+        "oklahoma county",
+        "tulsa",
+        "edmond",
+    ),
+}
+
+_CITY_COUNTY_PATTERNS: list[tuple[re.Pattern[str], str, str]] = [
+    (re.compile(rf"\b{re.escape(place)}\b", re.I), code, place) for code, places in CITY_COUNTY_HINTS.items() for place in places
+]
+_CITY_COUNTY_PATTERNS.sort(key=lambda item: -len(item[2]))
+
 _loaded_cache: dict = {"at": 0.0, "counts": {}}
 
 
@@ -177,15 +324,67 @@ def label_for(code: str | None) -> str:
     return STATE_CODES.get(code, code)
 
 
+def _valid_code(code: str | None) -> str | None:
+    cleaned = (code or "").strip().lower()
+    if not cleaned or cleaned == "auto":
+        return None
+    if cleaned == "us" or cleaned in STATE_CODES or cleaned in ALL_FEDERAL_CIRCUITS:
+        return cleaned
+    return None
+
+
 def detect(question: str) -> dict:
-    """Detect an explicit US state or Federal jurisdiction in a question."""
+    """Detect an explicit US state, federal reference, city/county hint, or federal-first topic in a question."""
     text = question or ""
     for pat, code in _STATE_PATTERNS:
         if pat.search(text):
             return {"jurisdiction": code, "label": label_for(code), "scope": scope_for(code), "explicit": True}
     if _FEDERAL_RE.search(text):
         return {"jurisdiction": "us", "label": "Federal", "scope": scope_for("us"), "explicit": True}
+    for pat, code, place in _CITY_COUNTY_PATTERNS:
+        if pat.search(text):
+            out = {"jurisdiction": code, "label": label_for(code), "scope": scope_for(code), "explicit": True, "matched_place": place}
+            if place.endswith(" county"):
+                out["matched_county"] = place.removesuffix(" county").title()
+            return out
+    if _FEDERAL_TOPICS_RE.search(text):
+        return {
+            "jurisdiction": "us",
+            "label": "Federal",
+            "scope": scope_for("us"),
+            "explicit": True,
+            "inferred_federal": True,
+        }
     return {"jurisdiction": None, "label": "Federal and loaded state", "scope": None, "explicit": False}
+
+
+def resolve(question: str, selected_jurisdiction: str | None = None, selected_county: str | None = None) -> dict:
+    """Combine question detection with optional user-selected jurisdiction and county.
+
+    Precedence:
+    1. Explicit state / statute prefix / city or county / federal keyword in the question (auto-switch).
+    2. Explicit jurisdiction selected by the user in the chooser.
+    3. Topic-inferred federal (e.g. bankruptcy, copyright, fair use, COPPA, FDCPA).
+    4. Auto (search across all loaded jurisdictions).
+    """
+    sel_jur = _valid_code(selected_jurisdiction)
+    sel_county = " ".join((selected_county or "").strip().split()) or None
+    det = detect(question)
+    if det.get("explicit") and not det.get("inferred_federal"):
+        county = det.get("matched_county") or (sel_county if sel_jur == det.get("jurisdiction") else None)
+        return {**det, "source": "question", "county": county}
+    if sel_jur:
+        return {
+            "jurisdiction": sel_jur,
+            "label": label_for(sel_jur),
+            "scope": scope_for(sel_jur),
+            "explicit": True,
+            "source": "selected",
+            "county": sel_county if sel_jur in STATE_CODES else None,
+        }
+    if det.get("explicit"):
+        return {**det, "source": "inferred_federal", "county": None}
+    return {**det, "source": "auto", "county": None}
 
 
 def _octo_counts() -> dict[str, int]:

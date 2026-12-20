@@ -183,14 +183,14 @@ def _cite(nid, passage, node, ref):
     return cite
 
 
-def retriever(run, question, extra_seeds=None):
+def retriever(run, question, extra_seeds=None, jurisdiction=None, county=None):
     A = "retriever"
     run.claim(A, "engine retrieval")
     with tracing.span("retriever", question=question) as _sp:
         from app import jurisdiction as _jur
         from app import octo_retriever
 
-        detected = _jur.detect(question)
+        detected = _jur.resolve(question, jurisdiction, county)
         loaded = _jur.loaded_jurisdictions()
         if not _jur.is_covered(detected, loaded):
             note_msg = f"jurisdiction {detected['label']} not yet loaded"
@@ -523,11 +523,19 @@ def answer(run, question, ret, prior=None):
             "### Key authorities\n- **Case or statute name** [n] - \"one short quote from its passage\"\n(3-4 bullets)\n\n"
             "### Caveat\nOne sentence on limits (jurisdiction, facts, verify)."
         )
+        _jur_info = ret.get("jurisdiction") or {}
+        _scope_line = ""
+        if _jur_info.get("county") and _jur_info.get("label"):
+            _c = str(_jur_info["county"]).strip()
+            _c_disp = _c if _c.lower().endswith(("county", "parish", "borough")) else f"{_c} County"
+            _scope_line = f"Jurisdiction focus: {_c_disp}, {_jur_info['label']} (note if county-specific local ordinances are not indexed)\n"
+        elif _jur_info.get("source") in ("selected", "inferred_federal") and _jur_info.get("label"):
+            _scope_line = f"Jurisdiction focus: {_jur_info['label']}\n"
         umsg = (
             f"Earlier question: {prior[0]}\nEarlier bottom line: {prior[1]}\nFollow-up question (answer this, using the earlier context): "
             if prior
             else "Question: "
-        ) + f"{question}\nAuthorities:\n{ctx}"
+        ) + f"{question}\n{_scope_line}Authorities:\n{ctx}"
         _pf = run.dir / "partial.txt"
         _t0 = time.time()
         _first = []
@@ -1239,16 +1247,16 @@ def _graph_unavailable(run, question, session, prev, t0, err):
     return res
 
 
-def run_pipeline(question, run_id=None, prev=None):
+def run_pipeline(question, run_id=None, prev=None, jurisdiction=None, county=None):
     """Runs the pipeline with the run id in context so cache rows (answers, retrievals) are linked to this run in Octo."""
     from app import octocache
 
     rid = run_id or time.strftime("%H%M%S-") + uuid.uuid4().hex[:6]
     with octocache.run_context(rid):
-        return _run_pipeline(question, rid, prev)
+        return _run_pipeline(question, rid, prev, jurisdiction=jurisdiction, county=county)
 
 
-def _run_pipeline(question, run_id, prev=None):
+def _run_pipeline(question, run_id, prev=None, jurisdiction=None, county=None):
     from app import retention
 
     retention.prune_runs(keep=run_id)  # saved runs are first-in-first-out: the oldest goes before this one
@@ -1260,17 +1268,25 @@ def _run_pipeline(question, run_id, prev=None):
     query = question
     session = run.id
     extra = None
+    effective_jur = jurisdiction
+    effective_county = county
     if prev:
         prior = (prev.get("question", ""), _bottom_line(prev.get("answer", "")))
         session = prev.get("session_id") or prev.get("run_id") or run.id
         from app import jurisdiction as _jur_pre
 
         _raw_det = _jur_pre.detect(question)
-        if _raw_det.get("explicit"):
+        _explicit_in_q = bool(_raw_det.get("explicit") and not _raw_det.get("inferred_federal"))
+        if _explicit_in_q:
             # Preserve an explicit state switch (e.g., "What about New York?") instead of letting the rewrite pull the prior state back in.
             query = question
         else:
             query = standalone_query(question, prior)
+            prev_jur = (prev.get("jurisdiction") or {}).get("jurisdiction")
+            if not effective_jur and prev_jur:
+                effective_jur = prev_jur
+                if not effective_county:
+                    effective_county = (prev.get("jurisdiction") or {}).get("county")
         extra = [c.get("id") or c.get("node") for c in prev.get("citations", []) if c.get("ref")] or prev.get("seeds", [])
         extra = [x for x in extra if x]
         run.event("planner", "rewrite", f"follow-up rewritten to standalone query: {query[:160]}", question=query)
@@ -1279,7 +1295,10 @@ def _run_pipeline(question, run_id, prev=None):
     if _gerr and not engine.configured() and (os.environ.get("RETRIEVAL_MODE") or "auto").strip().lower() != "octo":
         return _graph_unavailable(run, question, session, prev, t0, _gerr)
     with tracing.span("pipeline", question=question) as _sp:
-        ret = retriever(run, query, extra)
+        if effective_jur is not None or effective_county is not None:
+            ret = retriever(run, query, extra, jurisdiction=effective_jur, county=effective_county)
+        else:
+            ret = retriever(run, query, extra)
         if ret["coverage"] == "on_point":
             ans = answer(run, question, ret, prior)
         elif ret["coverage"] == "unloaded_jurisdiction":
@@ -1361,6 +1380,7 @@ def _run_pipeline(question, run_id, prev=None):
         "documents": ret.get("documents", []),
         "retrieval": ret["retrieval"],
         "coverage": ret["coverage"],
+        "jurisdiction": ret.get("jurisdiction"),
     }
     _res_tmp = run.dir / "result.json.tmp"
     _res_tmp.write_text(json.dumps(res, indent=2))

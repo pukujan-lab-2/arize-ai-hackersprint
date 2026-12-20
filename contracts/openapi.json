@@ -11,6 +11,24 @@
       "AskRequest": {
         "additionalProperties": true,
         "properties": {
+          "county": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "County"
+          },
+          "jurisdiction": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Jurisdiction"
+          },
           "prev_run_id": {
             "anyOf": [
               {},
