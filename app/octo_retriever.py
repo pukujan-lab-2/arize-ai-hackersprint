@@ -292,7 +292,7 @@ def _fleet_rerank(question, passages, top_n=24, target_jur=None):
                 if isinstance(idx, int) and 0 <= idx < len(subset):
                     row = dict(subset[idx])
                     raw = float(item.get("relevance_score", row.get("score") or 0.0))
-                    state_bonus = 0.75 if (is_state_target and row.get("jurisdiction") == target_jur) else 0.0
+                    state_bonus = 0.75 if (is_state_target and row.get("jurisdiction") == target_jur and raw + offset > 0) else 0.0
                     row["rerank_raw"] = round(raw, 4)
                     row["score"] = round(raw + offset + state_bonus, 4)
                     row["score_kind"] = "rerank"
