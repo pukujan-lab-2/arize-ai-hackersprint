@@ -72,7 +72,7 @@ done
 
 if [ -n "${OCTO_EMBED_URL:-}" ] && [ -n "${OCTO_QDRANT_URL:-}" ]; then
   echo "[sync] 4/4 Incremental Qdrant vector sync"
-  python3 tools/sync_vectors.py --jurisdictions us,us-co --node-types node:regulation,node:statute,node:case --limit 600 --workers 2 --apply
+  python3 tools/sync_vectors.py --jurisdictions us,us-co,us-fed-10 --node-types node:regulation,node:statute,node:case --limit 1500 --workers 2 --apply
 fi
 
 echo "[sync] complete"

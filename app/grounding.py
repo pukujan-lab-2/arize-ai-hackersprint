@@ -124,6 +124,7 @@ _REFUTED_CITE_RE = re.compile(
     r"no\s+cited\s+authority|unknown\s*/\s*unsupported|unsupported\s+here|not\s+in\s+the\s+retrieved)\b",
     re.I,
 )
+_CFR_PART_RE = re.compile(r"^(\d+)\s+c\.?f\.?r\.?\s+part\s+(\d+)$", re.I)
 
 
 def check_citation_existence(answer_text: str, cites: list[dict[str, Any]]) -> list[str]:
@@ -138,6 +139,7 @@ def check_citation_existence(answer_text: str, cites: list[dict[str, Any]]) -> l
     known_parts = []
     for c in cites:
         known_parts.append(str(c.get("id") or ""))
+        known_parts.append(str(c.get("parent_work_id") or ""))
         known_parts.append(str(c.get("title") or ""))
         known_parts.append(str(c.get("passage") or ""))
     known_blob = _cite_key(" ".join(known_parts))
@@ -153,7 +155,13 @@ def check_citation_existence(answer_text: str, cites: list[dict[str, Any]]) -> l
             # Only verify statutory/reporter citations containing digits (avoid bare section signs).
             if not any(ch.isdigit() for ch in ck):
                 continue
-            if ck not in known_blob and cit not in unknown:
+            if ck in known_blob:
+                continue
+            # Allow a part-level CFR reference (e.g., "27 C.F.R. Part 479") when a section from that exact part is retrieved.
+            m_part = _CFR_PART_RE.match(_normalize_cite(cit))
+            if m_part and f"{m_part.group(1)}cfr{m_part.group(2)}" in known_blob:
+                continue
+            if cit not in unknown:
                 unknown.append(cit)
     return unknown
 
