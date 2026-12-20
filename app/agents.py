@@ -432,7 +432,7 @@ def _coverage(question, cites, reranked=False):
 
 NO_AUTHORITY = (
     "**Short answer:** I found no authority on point, so there is nothing to cite. Precedent searches the "
-    "Colorado and federal opinions and statutes it indexes; ask a legal question about that corpus and it "
+    "covered U.S. state and federal opinions, statutes, and regulations it indexes; ask a legal question about that corpus and it "
     "will return the authorities it finds.\n\n"
     "### Key authorities\nNone: the index returned nothing that addresses this question.\n\n"
     "### Caveat\nNo authority was retrieved, so nothing here is legal advice."
@@ -483,8 +483,8 @@ def answer(run, question, ret, prior=None):
                 if c.get("truth_warnings")
                 else ""
             )
-            + (f"\n   passage: {_clip(c['passage'], 350)}" if c.get("passage") else "")
-            for c in cites
+            + (f"\n   passage: {_clip(c['passage'], 1200 if idx < 4 else 450)}" if c.get("passage") else "")
+            for idx, c in enumerate(cites)
         )
         from app import grounding as _grounding
 

@@ -117,13 +117,16 @@ _AUTHORITY_BOOST = {
 _SCOPED_SQL = (
     "SELECT c.chunk_id, e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
     "w.jurisdiction, w.authority_level, w.node_type, c.char_start, c.char_end, "
-    "ts_rank(c.tsv, q) AS score, left(c.body, 1100) AS body "
+    "ts_rank(c.tsv, q) AS score, left(c.body, 1600) AS body "
     "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) JOIN legal_graph.work w ON w.work_id = e.work_id, "
     "websearch_to_tsquery('english', $1) q WHERE c.tsv @@ q"
 )
 
 # High-frequency structural/legal words that blow up full-text OR scans when jurisdiction is already filtered in SQL.
-_FTS_NOISE = frozenset("federal state states part section sections rule rules requirement requirements code statute statutes cfr usc crs".split())
+_FTS_NOISE = frozenset(
+    "federal state states part section sections rule rules requirement requirements code statute statutes cfr usc crs "
+    "decisions decision opinions opinion rulings ruling cases case say about treat analyze held holds disputes dispute".split()
+)
 
 
 def _fts_terms(question, jurisdiction_scope=None):
@@ -194,8 +197,19 @@ def _live_scoped(question, jurisdiction_scope=None):
             queries.append(" OR ".join(terms))
     else:
         queries = [" OR ".join(terms)]
+    target_jur = jurisdiction_scope[0] if jurisdiction_scope else None
+    is_state_scope = bool(target_jur and target_jur.startswith("us-") and not target_jur.startswith("us-fed-"))
     rows = []
     try:
+        if is_state_scope:
+            # Fetch target-state authorities directly first so long SCOTUS opinions cannot crowd them out of LIMIT 40.
+            state_sql = _SCOPED_SQL + " AND w.jurisdiction = $2 ORDER BY score DESC LIMIT 25"
+            for qtext in queries:
+                state_batch = _octo_sql(state_sql, [qtext, target_jur], timeout=12) or []
+                seen_ids = {r["chunk_id"] for r in rows}
+                rows.extend(r for r in state_batch if r["chunk_id"] not in seen_ids)
+                if len(rows) >= 8:
+                    break
         for qtext in queries:
             if jurisdiction_scope:
                 sql = _SCOPED_SQL + " AND (w.jurisdiction = ANY($2) OR w.jurisdiction IS NULL) ORDER BY score DESC LIMIT 40"
@@ -205,7 +219,7 @@ def _live_scoped(question, jurisdiction_scope=None):
                 batch = _octo_sql(sql, [qtext], timeout=12) or []
             seen_ids = {r["chunk_id"] for r in rows}
             rows.extend(r for r in batch if r["chunk_id"] not in seen_ids)
-            if len(rows) >= 5:
+            if len(rows) >= (20 if is_state_scope else 5):
                 break
         _live_ok.update(ok=True, t=time.time())
     except TimeoutError:
@@ -215,14 +229,13 @@ def _live_scoped(question, jurisdiction_scope=None):
         return None
     if not rows:
         return []
-    target_jur = jurisdiction_scope[0] if jurisdiction_scope else None
     out = []
     for r in rows:
         ext = r.get("ext_ids") or {}
         base_score = float(r.get("score") or 0.0)
         boost = _AUTHORITY_BOOST.get(str(r.get("authority_level") or ""), 0.0)
         if target_jur and r.get("jurisdiction") == target_jur:
-            boost += 0.06
+            boost += 0.18 if is_state_scope else 0.06
         out.append(
             {
                 "chunk_id": r["chunk_id"],
@@ -255,7 +268,7 @@ def _live_scoped(question, jurisdiction_scope=None):
     return uniq
 
 
-def _fleet_rerank(question, passages, top_n=24):
+def _fleet_rerank(question, passages, top_n=24, target_jur=None):
     """Optional failover rerank via existing dual-host llama-swap `bge-reranker` (zero VPS RAM)."""
     raw_urls = (os.environ.get("OCTO_RERANK_URL") or "").strip()
     if not raw_urls or not passages:
@@ -263,6 +276,7 @@ def _fleet_rerank(question, passages, top_n=24):
     subset = passages[:top_n]
     docs = [f"{p.get('case_name') or p.get('work_id')}\n{(p.get('text') or '')[:900]}" for p in subset]
     payload = json.dumps({"model": "bge-reranker", "query": question, "documents": docs}).encode("utf-8")
+    is_state_target = bool(target_jur and target_jur.startswith("us-") and not target_jur.startswith("us-fed-"))
     for base in [u.strip().rstrip("/") for u in raw_urls.split(",") if u.strip()]:
         url = base + "/rerank"
         req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json", "User-Agent": "precedent/1"}, method="POST")
@@ -278,8 +292,9 @@ def _fleet_rerank(question, passages, top_n=24):
                 if isinstance(idx, int) and 0 <= idx < len(subset):
                     row = dict(subset[idx])
                     raw = float(item.get("relevance_score", row.get("score") or 0.0))
+                    state_bonus = 0.75 if (is_state_target and row.get("jurisdiction") == target_jur) else 0.0
                     row["rerank_raw"] = round(raw, 4)
-                    row["score"] = round(raw + offset, 4)
+                    row["score"] = round(raw + offset + state_bonus, 4)
                     row["score_kind"] = "rerank"
                     scored.append(row)
             if scored:
@@ -560,7 +575,8 @@ def _octo_hybrid_search(h, question, k, jurisdiction_scope):
         _local.record = record
         return [], "octo-hybrid"
     t0 = time.time()
-    reranked = _fleet_rerank(question, res)
+    target_jur = jurisdiction_scope[0] if jurisdiction_scope else None
+    reranked = _fleet_rerank(question, res, target_jur=target_jur)
     source = "octo-hybrid+vector" if has_vec else "octo-hybrid"
     if reranked:
         res = reranked
