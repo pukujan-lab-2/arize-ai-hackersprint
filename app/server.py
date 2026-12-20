@@ -502,6 +502,15 @@ def _last_run_stages(runs):
     return engine.last_stages()
 
 
+def _freshness_safe():
+    try:
+        from app import jurisdiction as _jur
+
+        return _jur.freshness_summary()
+    except Exception:
+        return []
+
+
 @app.get("/api/stack", response_model=contracts.AnyObject)
 def stack():
     from app import stats
@@ -545,8 +554,9 @@ def stack():
             "snapshot": S["octo_snapshot"],
             "cache_hits": S["octo_cache_hits"],
             "last_source": S["octo_last_source"],
-            "corpus": "804,646 passages (live) / 327,407 in sandbox snapshot",
-            "how": "Full-text passage search over 45k Colorado + federal opinions seeds the graph.",
+            "corpus": "804,646+ passages (live) / 327,407 in sandbox snapshot",
+            "freshness": _freshness_safe(),
+            "how": "Full-text + incremental vector hybrid search over Colorado and federal authorities.",
         },
         "model": {
             "real_calls": calls,

@@ -788,11 +788,25 @@ def _claim_text(sentence):
     return " ".join(_CLAIM_LEAD.sub("", text).split())
 
 
+_CAVEAT_HEADING_RE = re.compile(r"^#{1,4}\s*caveat\b", re.I | re.M)
+_DISCLAIMER_NOTE_RE = re.compile(r"\b(?:verify\b|not legal advice|jurisdiction|consult\b|current text|may apply|limits?\b)", re.I)
+
+
 def support_claims(text, cites):
-    """One claim per cited sentence: the sentence, the span it cites, and the chunk that span lives in."""
+    """One claim per cited substantive sentence: the sentence, the span it cites, and the chunk that span lives in.
+
+    Skips pure Caveat/verification-limit notes that cite an authority only to remind readers to verify it.
+    """
+    m_cav = _CAVEAT_HEADING_RE.search(text or "")
+    body_text = text[: m_cav.start()] if m_cav else (text or "")
+    if m_cav:
+        tail = text[m_cav.end() :]
+        kept_tail = [ln for ln in tail.splitlines() if ln.strip() and not _DISCLAIMER_NOTE_RE.search(ln)]
+        if kept_tail:
+            body_text = body_text + "\n" + "\n".join(kept_tail)
     by_ref = {c["ref"]: c for c in cites if c.get("ref")}
     claims, unchecked = [], []
-    for sentence in split_sentences(text):
+    for sentence in split_sentences(body_text):
         refs = re.findall(r"\[\d+\]", sentence)
         if not refs:
             continue
