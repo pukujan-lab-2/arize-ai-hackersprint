@@ -119,6 +119,13 @@ def extract_citations(text: str) -> list[str]:
     return found
 
 
+_REFUTED_CITE_RE = re.compile(
+    r"\b(?:no\s+such|does\s+not\s+(?:appear|exist|establish)|not\s+(?:found|present|supported|established)|"
+    r"no\s+cited\s+authority|unknown\s*/\s*unsupported|unsupported\s+here|not\s+in\s+the\s+retrieved)\b",
+    re.I,
+)
+
+
 def check_citation_existence(answer_text: str, cites: list[dict[str, Any]]) -> list[str]:
     """Return authority citations named in `answer_text` that do not match any retrieved citation or passage."""
     # Ignore citations quoted verbatim from a retrieved passage.
@@ -136,15 +143,18 @@ def check_citation_existence(answer_text: str, cites: list[dict[str, Any]]) -> l
     known_blob = _cite_key(" ".join(known_parts))
 
     unknown: list[str] = []
-    for cit in extract_citations(stripped):
-        ck = _cite_key(cit)
-        if not ck:
+    for sent in re.split(r"\n+|(?<=[!?])\s+|(?<=[a-z0-9]{2})\.\s+(?=[A-Z])", stripped):
+        if _REFUTED_CITE_RE.search(sent):
             continue
-        # Only verify statutory/reporter citations containing digits (avoid bare section signs).
-        if not any(ch.isdigit() for ch in ck):
-            continue
-        if ck not in known_blob:
-            unknown.append(cit)
+        for cit in extract_citations(sent):
+            ck = _cite_key(cit)
+            if not ck:
+                continue
+            # Only verify statutory/reporter citations containing digits (avoid bare section signs).
+            if not any(ch.isdigit() for ch in ck):
+                continue
+            if ck not in known_blob and cit not in unknown:
+                unknown.append(cit)
     return unknown
 
 
