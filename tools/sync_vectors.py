@@ -140,6 +140,7 @@ def main(argv=None) -> int:
     ap.add_argument("--node-types", default="node:regulation,node:statute")
     ap.add_argument("--limit", type=int, default=1000)
     ap.add_argument("--batch-size", type=int, default=16)
+    ap.add_argument("--workers", type=int, default=2, help="parallel embedding requests (matches OLLAMA_NUM_PARALLEL)")
     ap.add_argument("--collection", default=os.environ.get("OCTO_QDRANT_COLLECTION", DEFAULT_COLLECTION))
     ap.add_argument("--model", default=os.environ.get("OCTO_EMBED_MODEL", DEFAULT_MODEL))
     mode = ap.add_mutually_exclusive_group(required=True)
@@ -202,9 +203,10 @@ def main(argv=None) -> int:
     embed_url = os.environ.get("OCTO_EMBED_URL", "http://172.24.0.5:11434")
     ensure_qdrant_collection(qdrant_url, args.collection, DEFAULT_DIM)
 
+    batches = [changed[i : i + args.batch_size] for i in range(0, len(changed), args.batch_size)]
     synced = 0
-    for i in range(0, len(changed), args.batch_size):
-        batch = changed[i : i + args.batch_size]
+
+    def _run_batch(batch: list[dict]) -> int:
         texts = [f"{r.get('case_name') or r['work_id']}\n{r['body']}" for r in batch]
         vecs = embed_batch(embed_url, args.model, texts)
         points = []
@@ -256,8 +258,19 @@ def main(argv=None) -> int:
             """,
             [json.dumps(state_items)],
         )
-        synced += len(batch)
-        print(f"  synced {synced}/{len(changed)}", flush=True)
+        return len(batch)
+
+    if args.workers > 1 and len(batches) > 1:
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=args.workers) as pool:
+            for fut in as_completed(pool.submit(_run_batch, b) for b in batches):
+                synced += fut.result()
+                print(f"  synced {synced}/{len(changed)}", flush=True)
+    else:
+        for b in batches:
+            synced += _run_batch(b)
+            print(f"  synced {synced}/{len(changed)}", flush=True)
 
     _octo_sql(
         base,

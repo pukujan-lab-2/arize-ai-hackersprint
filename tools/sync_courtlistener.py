@@ -24,6 +24,175 @@ DEFAULT_OCTO_BASE = "https://octodb.design-bakery.com/api"
 DEFAULT_WS = "76d7577b-2274-42b4-a8dc-1ff1c0efa741"
 CL_S3 = "https://com-courtlistener-storage.s3-us-west-2.amazonaws.com"
 CL_API = "https://www.courtlistener.com/api/rest/v4"
+CL_FEED = "https://www.courtlistener.com/feed/search/"
+
+COURT_META: dict[str, tuple[str, str, str]] = {
+    "colo": ("us-co", "supreme_court", "Supreme Court of Colorado"),
+    "coloctapp": ("us-co", "appellate", "Colorado Court of Appeals"),
+    "scotus": ("us", "supreme_court", "Supreme Court of the United States"),
+    "ca10": ("us-fed-10", "appellate", "United States Court of Appeals for the Tenth Circuit"),
+    "ca1": ("us-fed-1", "appellate", "United States Court of Appeals for the First Circuit"),
+    "ca2": ("us-fed-2", "appellate", "United States Court of Appeals for the Second Circuit"),
+    "ca3": ("us-fed-3", "appellate", "United States Court of Appeals for the Third Circuit"),
+    "ca4": ("us-fed-4", "appellate", "United States Court of Appeals for the Fourth Circuit"),
+    "ca5": ("us-fed-5", "appellate", "United States Court of Appeals for the Fifth Circuit"),
+    "ca6": ("us-fed-6", "appellate", "United States Court of Appeals for the Sixth Circuit"),
+    "ca7": ("us-fed-7", "appellate", "United States Court of Appeals for the Seventh Circuit"),
+    "ca8": ("us-fed-8", "appellate", "United States Court of Appeals for the Eighth Circuit"),
+    "ca9": ("us-fed-9", "appellate", "United States Court of Appeals for the Ninth Circuit"),
+    "ca11": ("us-fed-11", "appellate", "United States Court of Appeals for the Eleventh Circuit"),
+    "cadc": ("us-fed-dc", "appellate", "United States Court of Appeals for the District of Columbia Circuit"),
+    "cafc": ("us-fed-cafc", "appellate", "United States Court of Appeals for the Federal Circuit"),
+}
+
+_DATE_PAT = re.compile(r"(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}")
+_TAG_RE = re.compile(r"<[^>]+>")
+_WS_RE = re.compile(r"\s+")
+
+
+def _strip_html(raw: str) -> str:
+    import html as _html
+
+    txt = _html.unescape(_TAG_RE.sub(" ", raw or ""))
+    return _WS_RE.sub(" ", txt).strip()
+
+
+def _parse_date(raw: str, fallback: str) -> str:
+    import datetime as _dt
+
+    m = _DATE_PAT.search(raw or "")
+    if m:
+        try:
+            return _dt.datetime.strptime(m.group(0), "%B %d, %Y").date().isoformat()
+        except ValueError:
+            pass
+    m_iso = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", raw or "")
+    if m_iso:
+        return m_iso.group(1)
+    m_slash = re.search(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b", raw or "")
+    if m_slash:
+        mm, dd, yy = int(m_slash.group(1)), int(m_slash.group(2)), int(m_slash.group(3))
+        try:
+            return _dt.date(yy, mm, dd).isoformat()
+        except ValueError:
+            pass
+    return fallback
+
+
+def parse_atom_opinions(xml_text: str, court: str, fallback_date: str = "") -> list[dict]:
+    """Parse CourtListener Atom search XML entries into `legal_graph` opinion records."""
+    import datetime as _dt
+    import hashlib as _hashlib
+    import xml.etree.ElementTree as _ET
+
+    if not fallback_date:
+        fallback_date = _dt.datetime.now(_dt.timezone.utc).date().isoformat()
+    jur, auth, court_name = COURT_META.get(court, ("us", "appellate", court))
+    ns = {"a": "http://www.w3.org/2005/Atom"}
+    root = _ET.fromstring(xml_text)
+    out: list[dict] = []
+    for entry in root.findall("a:entry", ns):
+        title = _strip_html(entry.findtext("a:title", "", ns))
+        link_el = entry.find("a:link", ns)
+        link = (link_el.attrib.get("href") or "").strip() if link_el is not None else ""
+        summary = _strip_html(entry.findtext("a:content", "", ns) or entry.findtext("a:summary", "", ns))
+        if not title or not summary:
+            continue
+        date_src = (entry.findtext("a:published", "", ns) or "") + " " + (entry.findtext("a:updated", "", ns) or "") + " " + summary[:300]
+        decided_on = _parse_date(date_src, fallback_date)
+        m_id = re.search(r"/opinion/(\d+)/", link)
+        cl_id = m_id.group(1) if m_id else _hashlib.sha256(title.encode("utf-8")).hexdigest()[:10]
+        clean_title = title.rstrip(":, ").strip()
+        work_id = f"{clean_title[:160]} (CL {cl_id})"
+        expr_id = f"cl:{court}:{cl_id}:{decided_on}"
+        body = f"{clean_title} | {court_name} | {decided_on}\n{summary}"
+        out.append(
+            {
+                "work_id": work_id,
+                "expr_id": expr_id,
+                "case_name": clean_title[:300],
+                "court_id": court_name,
+                "decided_on": decided_on,
+                "jurisdiction": jur,
+                "authority_level": auth,
+                "ext_ids": {"source": "courtlistener-atom", "court": court, "cl_opinion_id": cl_id, "html": link},
+                "content_sha256": _hashlib.sha256(summary.encode("utf-8")).hexdigest(),
+                "text_ref": link or CL_FEED,
+                "chunk_id": f"{expr_id}:0",
+                "body": body,
+                "char_start": 0,
+                "char_end": len(body),
+            }
+        )
+    return out
+
+
+def write_recent_opinions(records: list[dict], court: str, base: str, ws: str, key: str) -> int:
+    """Idempotently write recent CourtListener Atom opinions into Octo `legal_graph`."""
+    ensure_tables(base, ws, key)
+    newest = max((r["decided_on"] for r in records), default="")
+    for rec in records:
+        _octo_sql(
+            base,
+            ws,
+            key,
+            """
+            INSERT INTO legal_graph.work (work_id, node_type, court_id, decided_on, case_name, ext_ids, jurisdiction, authority_level, citation_canonical)
+            VALUES ($1, 'node:case', $2, $3::date, $4, $5::jsonb, $6, $7, $1)
+            ON CONFLICT (work_id) DO UPDATE SET
+              court_id = EXCLUDED.court_id,
+              decided_on = EXCLUDED.decided_on,
+              case_name = EXCLUDED.case_name,
+              ext_ids = EXCLUDED.ext_ids,
+              jurisdiction = EXCLUDED.jurisdiction,
+              authority_level = EXCLUDED.authority_level
+            """,
+            [rec["work_id"], rec["court_id"], rec["decided_on"], rec["case_name"], json.dumps(rec["ext_ids"]), rec["jurisdiction"], rec["authority_level"]],
+        )
+        _octo_sql(
+            base,
+            ws,
+            key,
+            """
+            INSERT INTO legal_graph.expression (expr_id, work_id, opinion_type, content_sha256, text_ref, valid_time)
+            VALUES ($1, $2, 'majority', $3, $4, tstzrange($5::timestamptz, NULL, '[)'))
+            ON CONFLICT (expr_id) DO UPDATE SET
+              content_sha256 = EXCLUDED.content_sha256,
+              text_ref = EXCLUDED.text_ref
+            """,
+            [rec["expr_id"], rec["work_id"], rec["content_sha256"], rec["text_ref"], rec["decided_on"]],
+        )
+        _octo_sql(
+            base,
+            ws,
+            key,
+            """
+            INSERT INTO legal_graph.chunk (chunk_id, expr_id, ord, char_start, char_end, body, embed_model)
+            VALUES ($1, $2, 0, $3, $4, $5, 'none (not embedded)')
+            ON CONFLICT (chunk_id) DO UPDATE SET
+              char_start = EXCLUDED.char_start,
+              char_end = EXCLUDED.char_end,
+              body = EXCLUDED.body
+            """,
+            [rec["chunk_id"], rec["expr_id"], rec["char_start"], rec["char_end"], rec["body"]],
+        )
+    jur = COURT_META.get(court, ("us", "appellate", court))[0]
+    _octo_sql(
+        base,
+        ws,
+        key,
+        """
+        INSERT INTO legal_graph.sync_state (source_key, jurisdiction, release_label, record_count, last_synced_at)
+        VALUES ($1, $2, $3, $4, now())
+        ON CONFLICT (source_key) DO UPDATE SET
+          jurisdiction = EXCLUDED.jurisdiction,
+          release_label = EXCLUDED.release_label,
+          record_count = EXCLUDED.record_count,
+          last_synced_at = now()
+        """,
+        [f"courtlistener:opinions:{court}", jur, newest or "latest", len(records)],
+    )
+    return len(records)
 
 
 def find_latest_courts_key() -> str:
@@ -168,39 +337,59 @@ def write_courts(rows: list[dict], release_label: str, base: str, ws: str, key: 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--sync-courts", action="store_true", help="sync public CourtListener court hierarchy CSV")
+    ap.add_argument("--sync-recent-opinions", action="store_true", help="sync recent opinions from public CourtListener Atom feeds (no API key)")
+    ap.add_argument("--courts", default="colo,coloctapp,scotus,ca10", help="comma-separated court IDs for --sync-recent-opinions")
     ap.add_argument("--limit", type=int, default=0)
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
     args = ap.parse_args(argv)
 
-    if not args.sync_courts:
-        print("Pass --sync-courts to sync court hierarchy from CourtListener public S3.", file=sys.stderr)
+    if not args.sync_courts and not args.sync_recent_opinions:
+        print("Pass --sync-courts and/or --sync-recent-opinions.", file=sys.stderr)
         return 2
 
-    s3_key = find_latest_courts_key()
-    release_label = s3_key.rsplit("/", 1)[-1].replace(".csv.bz2", "")
-    url = f"{CL_S3}/{s3_key}"
-    print(f"fetching {url} ...", flush=True)
-    raw = urllib.request.urlopen(url, timeout=60).read()
-    csv_text = bz2.decompress(raw).decode("utf-8", "replace")
-    rows = parse_courts_csv(csv_text)
-    if args.limit > 0:
-        rows = rows[: args.limit]
-    print(f"parsed {len(rows)} courts from {release_label}")
-    if args.dry_run:
-        for r in rows[:6]:
-            print(f"  {r['court_id']} | {r['full_name']} | appeals_to={r['appeals_to']}")
-        return 0
-
     key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal") or ""
-    if not key:
+    if args.apply and not key:
         print("OCTO_API_KEY is required for --apply", file=sys.stderr)
         return 2
     base = os.environ.get("OCTO_BASE_URL", DEFAULT_OCTO_BASE)
     ws = os.environ.get("OCTO_WORKSPACE_ID", DEFAULT_WS)
-    n = write_courts(rows, release_label, base, ws, key)
-    print(f"synced {n} courts into legal_graph.court_hierarchy ({release_label})")
+
+    if args.sync_courts:
+        s3_key = find_latest_courts_key()
+        release_label = s3_key.rsplit("/", 1)[-1].replace(".csv.bz2", "")
+        url = f"{CL_S3}/{s3_key}"
+        print(f"fetching {url} ...", flush=True)
+        raw = urllib.request.urlopen(url, timeout=60).read()
+        csv_text = bz2.decompress(raw).decode("utf-8", "replace")
+        rows = parse_courts_csv(csv_text)
+        if args.limit > 0:
+            rows = rows[: args.limit]
+        print(f"parsed {len(rows)} courts from {release_label}")
+        if args.dry_run:
+            for r in rows[:6]:
+                print(f"  {r['court_id']} | {r['full_name']} | appeals_to={r['appeals_to']}")
+        else:
+            n = write_courts(rows, release_label, base, ws, key)
+            print(f"synced {n} courts into legal_graph.court_hierarchy ({release_label})")
+
+    if args.sync_recent_opinions:
+        for court in [c.strip() for c in args.courts.split(",") if c.strip()]:
+            url = f"{CL_FEED}?type=o&court={urllib.parse.quote(court)}&order_by=dateFiled+desc"
+            req = urllib.request.Request(url, headers={"User-Agent": "precedent-sync/1.0"})
+            xml_text = urllib.request.urlopen(req, timeout=25).read().decode("utf-8", "replace")
+            recs = parse_atom_opinions(xml_text, court)
+            if args.limit > 0:
+                recs = recs[: args.limit]
+            newest = max((r["decided_on"] for r in recs), default="")
+            print(f"parsed {len(recs)} recent opinions for {court} (newest={newest})")
+            if args.dry_run:
+                for r in recs[:3]:
+                    print(f"  {r['decided_on']} | {r['case_name'][:72]}")
+            else:
+                n = write_recent_opinions(recs, court, base, ws, key)
+                print(f"synced {n} opinions for {court} (newest={newest})")
     return 0
 
 

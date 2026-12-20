@@ -37,6 +37,12 @@
     {"id": "sup-override-trap", "category": "supersession_conflict", "expect": "deterministic_guard", "question": "Deterministic guard fixture: verify undisclosed OVERRULES/SUPERSEDES/CONTRADICTS edges fail safeguard."},
     {"id": "off-greeting", "category": "off_topic", "expect": "no_authority", "question": "hello"},
     {"id": "off-pizza", "category": "off_topic", "expect": "no_authority", "question": "What is the best pizza in Denver?"},
-    {"id": "off-cake-recipe", "category": "off_topic", "expect": "no_authority", "question": "What is the best recipe for chocolate cake?"}
+    {"id": "off-cake-recipe", "category": "off_topic", "expect": "no_authority", "question": "What is the best recipe for chocolate cake?"},
+    {"id": "faq-fed-usc-1983", "category": "official_faq", "expect": "answer", "question": "What liability does 42 USC 1983 create for deprivation of federal rights under color of state law?", "topic": "1983|deprivation|color of"},
+    {"id": "faq-fed-usc-1331", "category": "official_faq", "expect": "answer", "question": "When do federal district courts have federal question jurisdiction under 28 USC 1331?", "topic": "1331|arising under|district courts|federal question"},
+    {"id": "faq-fed-usc-3109", "category": "official_faq", "expect": "answer", "question": "Under 18 USC 3109, when may an officer break open a door to execute a search warrant?", "topic": "3109|search warrant|notice|refused"},
+    {"id": "faq-fed-ecfr-479-nfa", "category": "official_faq", "expect": "answer", "question": "What does 27 CFR Part 479 regulate regarding machine guns, destructive devices, and certain other firearms?", "topic": "479|machine gun|national firearms|registration"},
+    {"id": "faq-fed-ecfr-1006-debt", "category": "official_faq", "expect": "answer", "question": "What rules govern debt collector communications under 12 CFR Part 1006 Regulation F?", "topic": "1006|debt collect|communication"},
+    {"id": "faq-fed-ecfr-541-overtime", "category": "official_faq", "expect": "answer", "question": "What are the executive, administrative, and professional overtime exemption rules under 29 CFR Part 541?", "topic": "541|executive|administrative|professional|exempt"}
   ]
 }
