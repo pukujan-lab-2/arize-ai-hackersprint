@@ -556,7 +556,7 @@ def stack():
             "last_source": S["octo_last_source"],
             "corpus": "804,646+ passages (live) / 327,407 in sandbox snapshot",
             "freshness": _freshness_safe(),
-            "how": "Full-text + incremental vector hybrid search over Colorado and federal authorities.",
+            "how": "Full-text + incremental vector hybrid search over covered U.S. state and federal authorities.",
         },
         "model": {
             "real_calls": calls,

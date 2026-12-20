@@ -124,3 +124,59 @@ def test_scoped_sql_uses_fast_ts_rank():
 
     assert "ts_rank(" in octo_retriever._SCOPED_SQL
     assert "ts_rank_cd(" not in octo_retriever._SCOPED_SQL
+
+
+def test_state_scoped_retrieval_queries_target_state_first(monkeypatch):
+    from app import octo_retriever
+
+    monkeypatch.setenv("OCTO_API_KEY", "test-key")
+    monkeypatch.setenv("OCTO_MODE", "live")
+    monkeypatch.setattr(octo_retriever, "_truth_warnings", lambda _ids: {})
+    calls = []
+
+    def fake_sql(sql, params=None, timeout=8):
+        calls.append((sql, params))
+        if "w.jurisdiction = $2" in sql:
+            return [
+                {
+                    "chunk_id": "ut:1:0",
+                    "work_id": "State v. Valdez (CL 9452101)",
+                    "case_name": "State v. Valdez",
+                    "court_id": "Utah Supreme Court",
+                    "decided_on": "2026-12-20",
+                    "ext_ids": {},
+                    "jurisdiction": "us-ut",
+                    "authority_level": "supreme_court",
+                    "node_type": "node:case",
+                    "char_start": 0,
+                    "char_end": 40,
+                    "score": 0.12,
+                    "body": "officers obtained a search warrant",
+                }
+            ]
+        return [
+            {
+                "chunk_id": "us:1:0",
+                "work_id": "Marron v. United States, 275 U.S. 192",
+                "case_name": "Marron v. United States",
+                "court_id": "Supreme Court of the United States",
+                "decided_on": "1927-11-21",
+                "ext_ids": {},
+                "jurisdiction": "us",
+                "authority_level": "supreme_court",
+                "node_type": "node:case",
+                "char_start": 0,
+                "char_end": 40,
+                "score": 0.20,
+                "body": "search warrant requirement",
+            }
+        ]
+
+    monkeypatch.setattr(octo_retriever, "_octo_sql", fake_sql)
+    terms = octo_retriever._fts_terms("What do Utah Supreme Court decisions say about search warrant disputes?", ["us-ut", "us", "us-fed-10"])
+    for noise in ("decisions", "say", "about", "disputes", "utah"):
+        assert noise not in terms
+    res = octo_retriever._live_scoped("Utah search warrant decisions", ["us-ut", "us", "us-fed-10"])
+    assert any("w.jurisdiction = $2" in sql for sql, _ in calls)
+    assert res and res[0]["jurisdiction"] == "us-ut"
+    assert "covered U.S. state and federal" in agents.NO_AUTHORITY
