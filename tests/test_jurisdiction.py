@@ -272,3 +272,99 @@ def test_api_ask_passes_jurisdiction_and_county_and_dedupes_separately(monkeypat
         time.sleep(0.05)
     assert any(c[2] == "us-tx" and c[3] == "Travis" for c in calls)
     assert any(c[2] == "us-co" and c[3] == "Boulder" for c in calls)
+
+
+def test_live_scoped_prepends_statute_lead_subsection_and_preserves_both_passages(monkeypatch):
+    from app import octo_retriever
+
+    monkeypatch.setenv("OCTO_API_KEY", "test-key")
+    monkeypatch.setenv("OCTO_MODE", "live")
+    monkeypatch.setattr(octo_retriever, "_truth_warnings", lambda _ids: {})
+
+    lead_text = (
+        "C.R.S. § 18-12-105 | Unlawfully carrying a concealed weapon - unlawful possession of weapons. | "
+        "Colorado Revised Statutes 2024 (1) A person commits a class 1 misdemeanor if such person knowingly carries a concealed firearm."
+    )
+    matched_text = (
+        "C.R.S. § 18-12-105 | Unlawfully carrying a concealed weapon - unlawful possession of weapons. | "
+        "Colorado Revised Statutes 2024 (2) It is not an offense if the defendant was in his or her own dwelling."
+    )
+
+    def fake_sql(sql, params=None, timeout=8):
+        if "c.ord = 0" in sql:
+            assert params == [["C.R.S. § 18-12-105"]]
+            return [{"work_id": "C.R.S. § 18-12-105", "chunk_id": "crs:2024:18-12-105:0", "body": lead_text}]
+        return [
+            {
+                "chunk_id": "crs:2024:18-12-105:1",
+                "ord": 1,
+                "work_id": "C.R.S. § 18-12-105",
+                "case_name": "Unlawfully carrying a concealed weapon",
+                "court_id": "Colorado",
+                "decided_on": "2024-01-01",
+                "ext_ids": {},
+                "jurisdiction": "us-co",
+                "authority_level": "statute",
+                "node_type": "node:statute",
+                "char_start": None,
+                "char_end": None,
+                "score": 0.15,
+                "body": matched_text,
+            },
+            {
+                "chunk_id": "case:1:2",
+                "ord": 2,
+                "work_id": "People v. Sample, 100 P.3d 1",
+                "case_name": "People v. Sample",
+                "court_id": "Supreme Court of Colorado",
+                "decided_on": "2005-01-01",
+                "ext_ids": {},
+                "jurisdiction": "us-co",
+                "authority_level": "supreme_court",
+                "node_type": "node:case",
+                "char_start": 0,
+                "char_end": 40,
+                "score": 0.08,
+                "body": "later paragraph from an opinion",
+            },
+        ]
+
+    monkeypatch.setattr(octo_retriever, "_octo_sql", fake_sql)
+    res = octo_retriever._live_scoped("carry gun without license", ["us-co", "us", "us-fed-10"])
+    statute = next(item for item in res if item["work_id"] == "C.R.S. § 18-12-105")
+    case = next(item for item in res if item["work_id"] == "People v. Sample, 100 P.3d 1")
+
+    assert "(1) A person commits a class 1 misdemeanor" in statute["text"]
+    assert "(2) It is not an offense" in statute["text"]
+    assert "[Matched subsection]" in statute["text"]
+    assert [p["chunk_id"] for p in statute["passages"]] == ["crs:2024:18-12-105:0", "crs:2024:18-12-105:1"]
+    assert "passages" not in case
+
+
+def test_drafter_and_repair_prompts_avoid_robotic_unknown_label(monkeypatch, tmp_path):
+    from app import coord, llm
+
+    monkeypatch.setattr(coord, "ROOT", tmp_path)
+    monkeypatch.setattr(coord, "CLAIM", tmp_path / ".coord" / "assignment.json")
+    seen_sys = []
+
+    def fake_stream(sys_p, umsg, max_tokens, on_delta=None, fallback=None):
+        seen_sys.append(sys_p)
+        return "**Short answer:** ok [1].", "fake"
+
+    def fake_complete(sys_p, prompt, max_tokens):
+        seen_sys.append(sys_p)
+        return "**Short answer:** fixed [1].", "fake"
+
+    monkeypatch.setattr(llm, "complete_stream", fake_stream)
+    monkeypatch.setattr(llm, "complete", fake_complete)
+    run = coord.Run("test-natural-gaps")
+    cites = [{"ref": "[1]", "id": "C.R.S. § 18-12-105", "title": "Unlawful carry", "type": "statute", "passage": "test passage"}]
+    agents.answer(run, "carry gun?", {"citations": cites, "jurisdiction": {"label": "Colorado"}})
+    agents._repair_answer(run, "carry gun?", {"citations": cites}, {"text": "bad"}, {"unsupported_claims": ["missing"]})
+
+    assert len(seen_sys) == 2
+    assert "UNKNOWN/unsupported" not in seen_sys[0]
+    assert "natural English" in seen_sys[0]
+    assert "state UNKNOWN if unsupported" not in seen_sys[1]
+    assert "plain English" in seen_sys[1]

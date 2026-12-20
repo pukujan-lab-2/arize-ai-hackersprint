@@ -62,6 +62,7 @@ def _live(question):
         out.append(
             {
                 "chunk_id": r["chunk_id"],
+                "ord": r.get("ord"),
                 "work_id": r["work_id"],
                 "case_name": r.get("case_name") or r["work_id"],
                 "court": r.get("court_id") or "",
@@ -115,11 +116,18 @@ _AUTHORITY_BOOST = {
 }
 
 _SCOPED_SQL = (
-    "SELECT c.chunk_id, e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
+    "SELECT c.chunk_id, c.ord, e.work_id, w.case_name, w.court_id, w.decided_on, w.ext_ids, "
     "w.jurisdiction, w.authority_level, w.node_type, c.char_start, c.char_end, "
     "ts_rank(c.tsv, q) AS score, left(c.body, 1600) AS body "
     "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) JOIN legal_graph.work w ON w.work_id = e.work_id, "
     "websearch_to_tsquery('english', $1) q WHERE c.tsv @@ q"
+)
+
+_STATUTE_LEAD_SQL = (
+    "SELECT DISTINCT ON (e.work_id) e.work_id, c.chunk_id, left(c.body, 1100) AS body "
+    "FROM legal_graph.chunk c JOIN legal_graph.expression e USING (expr_id) "
+    "WHERE e.work_id = ANY($1) AND c.ord = 0 "
+    "ORDER BY e.work_id, c.chunk_id"
 )
 
 # High-frequency structural/legal words that blow up full-text OR scans when jurisdiction is already filtered in SQL.
@@ -181,6 +189,31 @@ def _truth_warnings(work_ids):
     return out
 
 
+def _statute_leads(work_ids):
+    """Fetch the opening subsection (ord = 0) for statutes/regulations matched on a later subsection."""
+    if not work_ids:
+        return {}
+    try:
+        rows = _octo_sql(_STATUTE_LEAD_SQL, [work_ids], timeout=4) or []
+    except Exception:
+        return {}
+    return {str(r["work_id"]): {"chunk_id": r["chunk_id"], "body": r["body"]} for r in rows if r.get("work_id") and r.get("chunk_id") and r.get("body")}
+
+
+def _merge_statute_lead(lead_body, orig_body):
+    """Prepend a statute's opening rule before a later matched subsection without duplicating the title header."""
+    lead = (lead_body or "").rstrip()
+    orig = (orig_body or "").lstrip()
+    if not lead:
+        return orig
+    if not orig:
+        return lead
+    m = re.match(r"^([^|\n]+\|[^|\n]+\|\s*(?:[^\n(]+(?:\([^)]*\))?|[A-Za-z0-9 .\-]+?\b\d{4})\s*)", orig)
+    if m and lead.startswith(m.group(1).rstrip()):
+        orig = orig[len(m.group(1)) :].lstrip()
+    return f"{lead}\n\n[Matched subsection]\n{orig}" if orig else lead
+
+
 def _live_scoped(question, jurisdiction_scope=None):
     """Precision-first AND -> OR Octo full-text search with optional jurisdiction filtering and truth warnings."""
     key = os.environ.get("OCTO_API_KEY") or os.environ.get("octo_db_legal")
@@ -239,6 +272,7 @@ def _live_scoped(question, jurisdiction_scope=None):
         out.append(
             {
                 "chunk_id": r["chunk_id"],
+                "ord": r.get("ord"),
                 "work_id": r["work_id"],
                 "case_name": r.get("case_name") or r["work_id"],
                 "court": r.get("court_id") or "",
@@ -262,9 +296,24 @@ def _live_scoped(question, jurisdiction_scope=None):
             seen_w.add(p["work_id"])
             uniq.append(p)
     warnings = _truth_warnings([p["work_id"] for p in uniq[:12]])
+    lead_ids = [
+        p["work_id"]
+        for p in uniq[:14]
+        if (p.get("authority_level") in ("statute", "regulation") or p.get("node_type") in ("node:statute", "node:regulation"))
+        and p.get("ord") not in (None, 0)
+    ]
+    leads = _statute_leads(lead_ids) if lead_ids else {}
     for p in uniq:
         if p["work_id"] in warnings:
             p["truth_warnings"] = warnings[p["work_id"]]
+        lead = leads.get(p["work_id"])
+        if lead and lead["chunk_id"] != p["chunk_id"] and lead.get("body"):
+            orig_body = p.get("text") or ""
+            p["text"] = _merge_statute_lead(lead["body"], orig_body)
+            p["passages"] = [
+                {"chunk_id": lead["chunk_id"], "text": lead["body"]},
+                {"chunk_id": p["chunk_id"], "text": orig_body},
+            ]
     return uniq
 
 
@@ -274,7 +323,7 @@ def _fleet_rerank(question, passages, top_n=24, target_jur=None):
     if not raw_urls or not passages:
         return None
     subset = passages[:top_n]
-    docs = [f"{p.get('case_name') or p.get('work_id')}\n{(p.get('text') or '')[:900]}" for p in subset]
+    docs = [f"{p.get('case_name') or p.get('work_id')}\n{(p.get('text') or '')[:1500]}" for p in subset]
     payload = json.dumps({"model": "bge-reranker", "query": question, "documents": docs}).encode("utf-8")
     is_state_target = bool(target_jur and target_jur.startswith("us-") and not target_jur.startswith("us-fed-"))
     for base in [u.strip().rstrip("/") for u in raw_urls.split(",") if u.strip()]:
