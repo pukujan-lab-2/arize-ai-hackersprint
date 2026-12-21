@@ -62,7 +62,14 @@ python3 tools/sync_courtlistener.py --sync-courts --apply
 
 echo "[sync] 2/4 CourtListener recent opinions (10 states + Federal circuits)"
 if [ -n "${COURTLISTENER_API_TOKEN:-}" ]; then
-  python3 tools/sync_courtlistener.py --sync-v4-opinions --delta-days 14 --per-court 10 --sleep 0.2 --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
+  # CourtListener free tier allows 50 requests/hour: rotate 3 slices of courts (~40 reqs/run) so every run stays under the cap.
+  DAY_MOD=$(( $(date -u +%j | sed 's/^0*//') % 3 ))
+  case "$DAY_MOD" in
+    0) V4_COURTS="colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp" ;;
+    1) V4_COURTS="okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp" ;;
+    *) V4_COURTS="texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11" ;;
+  esac
+  python3 tools/sync_courtlistener.py --sync-v4-opinions --delta-days 14 --per-court 4 --sleep 0.5 --courts "$V4_COURTS" --apply
 else
   python3 tools/sync_courtlistener.py --sync-recent-opinions --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
 fi

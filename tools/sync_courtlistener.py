@@ -338,6 +338,14 @@ def _cl_get_json(url: str, token: str, timeout: int = 25, retries: int = 2):
                 return json.loads(resp.read().decode("utf-8", "replace"))
         except urllib.error.HTTPError as e:
             last_err = e
+            retry_after_raw = (e.headers.get("Retry-After") if e.headers else None) or ""
+            if e.code == 429:
+                try:
+                    retry_s = int(float(retry_after_raw))
+                except ValueError:
+                    retry_s = 0
+                if retry_s > 60:
+                    raise RuntimeError(f"CourtListener rate limit reached (retry in {retry_s}s)") from e
             if e.code in (429, 500, 502, 503, 504) and attempt < retries:
                 _time.sleep(2.0 * (attempt + 1))
                 continue
@@ -402,7 +410,10 @@ def fetch_v4_opinions(
         try:
             op_json = _cl_get_json(f"{CL_API}/opinions/{op_id}/", token, timeout=25)
         except Exception as exc:
-            print(f"WARN: failed fetching v4 opinion {op_id} ({court}): {exc}", file=sys.stderr, flush=True)
+            msg = str(exc)
+            print(f"WARN: failed fetching v4 opinion {op_id} ({court}): {msg}", file=sys.stderr, flush=True)
+            if "rate limit reached" in msg.lower():
+                raise
             continue
         rec = build_v4_record(hit, op_json, court)
         if rec:
@@ -900,7 +911,11 @@ def main(argv=None) -> int:
                     sleep_s=max(0.05, min(1.0, args.sleep)),
                 )
             except Exception as exc:
-                print(f"WARN: failed v4 sync for {court} ({prefix}): {exc}", file=sys.stderr, flush=True)
+                msg = str(exc)
+                print(f"WARN: failed v4 sync for {court} ({prefix}): {msg}", file=sys.stderr, flush=True)
+                if "rate limit reached" in msg.lower():
+                    print("Stopping v4 sync early to respect CourtListener hourly rate limit.", file=sys.stderr, flush=True)
+                    break
                 continue
             newest = max((r["decided_on"] for r in recs), default="")
             total_ch = sum(len(r["chunks"]) for r in recs)
