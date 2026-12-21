@@ -398,6 +398,55 @@
         "title": "HotloadStatus",
         "type": "object"
       },
+      "IntakeCheckRequest": {
+        "additionalProperties": true,
+        "properties": {
+          "as_of": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "declared_jurisdiction": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Declared Jurisdiction"
+          },
+          "documents": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Documents"
+          },
+          "expected_identifier": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Identifier"
+          }
+        },
+        "title": "IntakeCheckRequest",
+        "type": "object"
+      },
       "ReleaseRequest": {
         "additionalProperties": true,
         "properties": {
@@ -1237,6 +1286,64 @@
           }
         },
         "summary": "Health"
+      }
+    },
+    "/api/intake/check": {
+      "post": {
+        "description": "Validate a multi-file document pack via the Good vs. Bad intake gate and return accept/quarantine/precedence report.",
+        "operationId": "intake_check_api_intake_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/IntakeCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnyObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "summary": "Intake Check"
+      }
+    },
+    "/api/intake/sample-bundle": {
+      "get": {
+        "description": "Return the built-in 8-file known-answer bundle so readers can try the quality gate in one click.",
+        "operationId": "intake_sample_bundle_api_intake_sample_bundle_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AnyObject"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "summary": "Intake Sample Bundle"
       }
     },
     "/api/limits": {

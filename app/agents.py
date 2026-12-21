@@ -279,7 +279,7 @@ def retriever(run, question, extra_seeds=None, jurisdiction=None, county=None):
                 except Exception:
                     node = {}
             cites.append(_cite(nid, passage, node, f"[{len(cites) + 1}]"))
-        if not record.get("engine", {}).get("ok"):
+        if not record.get("engine", {}).get("ok") and not was_reranked:
             # The lexical fallback has no result list of its own: the local graph contributes candidates.
             for nid in seeds:
                 if len(cites) >= 8:
