@@ -191,6 +191,114 @@ def _rl_msg():
     )
 
 
+@app.post("/api/intake/check", response_model=contracts.AnyObject)
+def intake_check(request: Request, q: dict = Depends(contracts.body(contracts.IntakeCheckRequest))):
+    """Validate a multi-file document pack via the Good vs. Bad intake gate and return accept/quarantine/precedence report."""
+    from app import intake_gate
+
+    if not limits.ask_ok(_sid(request), _client_ip(request)):
+        return _rl_msg()
+    raw_docs = q.get("documents")
+    if not isinstance(raw_docs, list) or not (1 <= len(raw_docs) <= 25):
+        return JSONResponse({"error": "Upload between 1 and 25 documents to check."}, 400)
+    default_jur = str(q.get("declared_jurisdiction") or "").strip().lower()
+    if default_jur == "auto":
+        default_jur = ""
+    default_expected = str(q.get("expected_identifier") or "").strip()
+    as_of_raw = str(q.get("as_of") or "").strip()
+    as_of = as_of_raw if re.fullmatch(r"\d{4}-\d{2}-\d{2}", as_of_raw) else None
+
+    prepared = []
+    total_chars = 0
+    for idx, item in enumerate(raw_docs):
+        if not isinstance(item, dict):
+            return JSONResponse({"error": f"Document #{idx + 1} must be an object."}, 400)
+        text = item.get("text")
+        if text is not None and not isinstance(text, str):
+            text = ""
+        if isinstance(text, str):
+            if len(text) > 250_000:
+                return JSONResponse({"error": f"Document '{item.get('doc_id') or idx + 1}' exceeds the 250,000-character limit."}, 400)
+            total_chars += len(text)
+            if total_chars > 2_000_000:
+                return JSONResponse({"error": "Total uploaded text exceeds the 2,000,000-character limit."}, 400)
+        doc = dict(item)
+        doc.setdefault("doc_id", f"doc_{idx + 1}.txt")
+        if default_jur and not doc.get("declared_jurisdiction"):
+            doc["declared_jurisdiction"] = default_jur
+        if default_expected and not doc.get("expected_identifier"):
+            doc["expected_identifier"] = default_expected
+        prepared.append(doc)
+
+    resolved = intake_gate.resolve_bundle(prepared, as_of=as_of)
+
+    def _preview(doc):
+        txt = str(doc.get("text") or "").replace("\x00", "")
+        return " ".join(txt.split())[:220]
+
+    accepted = [
+        {
+            "doc_id": d["doc_id"],
+            "source_tier": d["verdict"]["source_tier"],
+            "authority_rank": d["verdict"]["authority_rank"],
+            "declared_jurisdiction": d.get("declared_jurisdiction"),
+            "effective_from": d.get("effective_from"),
+            "effective_to": d.get("effective_to"),
+            "topic_key": d.get("topic_key"),
+            "rule_value": d.get("rule_value"),
+            "preview": _preview(d),
+        }
+        for d in resolved["accepted"]
+    ]
+    quarantined = [
+        {
+            "doc_id": d["doc_id"],
+            "source_tier": d["verdict"]["source_tier"],
+            "reasons": d["verdict"]["reasons"],
+            "preview": _preview(d),
+        }
+        for d in resolved["quarantined"]
+    ]
+    governing = [
+        {
+            "topic_key": topic_key,
+            "doc_id": d["doc_id"],
+            "source_tier": d["verdict"]["source_tier"],
+            "authority_rank": d["verdict"]["authority_rank"],
+            "effective_from": d.get("effective_from"),
+            "effective_to": d.get("effective_to"),
+            "rule_value": d.get("rule_value"),
+            "preview": _preview(d),
+        }
+        for topic_key, d in resolved["governing"].items()
+    ]
+    return {
+        "as_of": resolved["as_of"],
+        "summary": {
+            "total": len(prepared),
+            "accepted": len(accepted),
+            "quarantined": len(quarantined),
+            "governing": len(governing),
+            "superseded": len(resolved["superseded"]),
+            "conflicts": len(resolved["conflicts"]),
+        },
+        "accepted": accepted,
+        "quarantined": quarantined,
+        "governing": governing,
+        "superseded": resolved["superseded"],
+        "conflicts": resolved["conflicts"],
+    }
+
+
+@app.get("/api/intake/sample-bundle", response_model=contracts.AnyObject)
+def intake_sample_bundle():
+    """Return the built-in 8-file known-answer bundle so readers can try the quality gate in one click."""
+    path = ROOT / "tests" / "fixtures" / "known_answer_bundle.json"
+    if not path.is_file():
+        return JSONResponse({"error": "sample bundle not available"}, 404)
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 @app.post("/api/ask", response_model=contracts.AskResponse, response_model_exclude_unset=True)
 def ask(request: Request, q: dict = Depends(contracts.body(contracts.AskRequest))):
     question = " ".join(str(q.get("question", "")).split())[:500]

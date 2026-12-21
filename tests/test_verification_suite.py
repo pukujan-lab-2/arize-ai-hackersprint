@@ -139,3 +139,75 @@ def test_ducklake_audit_evaluator_passes_healthy_and_catches_drift_and_gaps():
     assert "coverage_floor:" in joined
     assert "null_jurisdictions:50" in joined
     assert "time_travel_mismatch:" in joined
+
+
+def test_reranked_empty_result_never_backfills_unscored_local_seeds(monkeypatch, tmp_path):
+    from app import coord, octo_retriever
+
+    monkeypatch.setenv("RETRIEVAL_MODE", "octo")
+    monkeypatch.setattr(coord, "ROOT", tmp_path)
+    monkeypatch.setattr(coord, "CLAIM", tmp_path / ".coord" / "assignment.json")
+
+    class _FakeGraph:
+        backend = "fake"
+        nodes = {"seed-1": {"title": "Altitude Oil Co.", "court": "Colorado", "date": "1921"}}
+
+        def seeds(self, q, k=10):
+            return ["seed-1"], ["altitude"]
+
+        def info(self, nid):
+            return self.nodes[nid]
+
+        def neighbors(self, nid, direction):
+            return []
+
+    def fake_search(question, jurisdiction_scope=None):
+        return (
+            [{"work_id": "low-1", "case_name": "Unrelated", "text": "unrelated", "score": -2.5, "score_kind": "rerank"}],
+            "octo-hybrid+rerank (cached)",
+        )
+
+    monkeypatch.setattr(agents, "_graph_or_none", lambda: (_FakeGraph(), None))
+    monkeypatch.setattr(octo_retriever, "search", fake_search)
+    monkeypatch.setattr(
+        octo_retriever,
+        "last_retrieval",
+        lambda: {"source": "octo-hybrid+rerank", "stages": [{"name": "rerank", "skipped": False}], "graph": {"source": "none"}, "engine": {"ok": False}},
+    )
+    run = coord.Run("test-offtopic-no-backfill")
+    ret = agents.retriever(run, "high altitude sourdough baking")
+    assert ret["citations"] == []
+    assert ret["coverage"] == "off_corpus"
+
+
+def test_intake_api_check_and_sample_bundle():
+    from fastapi.testclient import TestClient
+
+    from app import server
+
+    client = TestClient(server.app)
+    sample = client.get("/api/intake/sample-bundle")
+    assert sample.status_code == 200
+    docs = sample.json()["documents"]
+    assert len(docs) == 8
+
+    # Empty upload rejected cleanly
+    bad = client.post("/api/intake/check", json={"documents": []})
+    assert bad.status_code == 400
+
+    # June 2023 -> $75,000 base statute governs; 4 quarantined
+    r2023 = client.post("/api/intake/check", json={"documents": docs, "as_of": "2023-06-15"})
+    assert r2023.status_code == 200
+    b2023 = r2023.json()
+    assert b2023["summary"]["accepted"] == 4
+    assert b2023["summary"]["quarantined"] == 4
+    gov_2023 = next(g for g in b2023["governing"] if g["topic_key"] == "co_homestead_cap")
+    assert gov_2023["rule_value"] == "75000"
+
+    # Dec 2026 -> $250,000 amendment governs; conflicting AI lead blocked
+    r2026 = client.post("/api/intake/check", json={"documents": docs, "as_of": "2026-12-20"})
+    assert r2026.status_code == 200
+    b2026 = r2026.json()
+    gov_2026 = next(g for g in b2026["governing"] if g["topic_key"] == "co_homestead_cap")
+    assert gov_2026["rule_value"] == "250000"
+    assert b2026["summary"]["conflicts"] == 1

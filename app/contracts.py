@@ -28,6 +28,13 @@ class AskRequest(Model):
     county: Optional[Any] = None
 
 
+class IntakeCheckRequest(Model):
+    documents: Optional[List[Dict[str, Any]]] = None
+    as_of: Optional[Any] = None
+    declared_jurisdiction: Optional[Any] = None
+    expected_identifier: Optional[Any] = None
+
+
 class TtsRequest(Model):
     text: Any = None
 

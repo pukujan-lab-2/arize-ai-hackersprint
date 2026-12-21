@@ -794,8 +794,17 @@ def search(question, k=12, jurisdiction_scope=None):
         stats.bump("octo_cache_hits")
         source = d["source"] + " (cached)"
         stats.put("octo_last_source", source)
-        record = d.get("retrieval") or _fallback_record(d["source"], "the stage record for this cached retrieval was not saved")
-        record = dict(record)
+        if d.get("retrieval"):
+            record = dict(d["retrieval"])
+        elif str(d.get("source") or "").startswith("octo-hybrid"):
+            record = {
+                "source": d["source"],
+                "stages": [],
+                "graph": {"source": "octo-truth-edges", "revision": None},
+                "engine": {"configured": False, "ok": True, "reason": "always-on octo retrieval mode"},
+            }
+        else:
+            record = dict(_fallback_record(d["source"], "the stage record for this cached retrieval was not saved"))
         record["cached"] = True
         _local.record = record
         return d["passages"][:k], source

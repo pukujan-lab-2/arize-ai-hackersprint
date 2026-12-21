@@ -37,6 +37,7 @@ import EvidenceList from "@/components/EvidenceList";
 import Memo from "@/components/Memo";
 import CheckPopover from "@/components/CheckPopover";
 import ExportMenu from "@/components/ExportMenu";
+import IntakeDrawer from "@/components/IntakeDrawer";
 import JurisdictionBar from "@/components/JurisdictionBar";
 import PrintReport from "@/components/PrintReport";
 import VoiceMode, { type VoiceReply } from "@/components/VoiceMode";
@@ -150,6 +151,7 @@ export default function Chat() {
   const [autoSwitched, setAutoSwitched] = useState(false);
   const [jurCounts, setJurCounts] = useState<Record<string, number>>({});
   const [pendingClarify, setPendingClarify] = useState<string | null>(null);
+  const [intakeOpen, setIntakeOpen] = useState(false);
   const [mode, setMode] = useState<"chat" | "map">("chat");
   const [mapTurnId, setMapTurnId] = useState<string | null>(null);
 
@@ -910,6 +912,7 @@ export default function Chat() {
                   setCounty(next);
                   setAutoSwitched(false);
                 }}
+                onOpenIntake={() => setIntakeOpen(true)}
               />
               <div className="flex items-end gap-2 rounded-[28px] border border-border bg-card py-2 pl-5 pr-2 shadow-lg transition-shadow duration-200 focus-within:shadow-xl focus-within:ring-2 focus-within:ring-ring motion-reduce:transition-none">
                 <textarea
@@ -995,6 +998,16 @@ export default function Chat() {
       )}
 
       {printing && <PrintReport result={printing.result} runId={printing.runId} />}
+
+      <IntakeDrawer
+        open={intakeOpen}
+        onOpenChange={setIntakeOpen}
+        jurisdiction={jurisdiction}
+        onAsk={(question) => {
+          setIntakeOpen(false);
+          void askQuestion(question);
+        }}
+      />
 
       <DetailDrawer
         open={authority !== null}

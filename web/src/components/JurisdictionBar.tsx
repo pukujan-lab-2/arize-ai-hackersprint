@@ -3,7 +3,7 @@
 // "Coming soon" states. When a covered state is selected, reveals a searchable County pill.
 
 import { useMemo, useState } from "react";
-import { Check, ChevronDown, Globe, Landmark, MapPin, Search, X } from "lucide-react";
+import { Check, ChevronDown, FileCheck2, Globe, Landmark, MapPin, Search, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   COVERED_JURISDICTIONS,
@@ -23,6 +23,7 @@ type JurisdictionBarProps = {
   autoSwitched?: boolean;
   onChangeJurisdiction: (code: string) => void;
   onChangeCounty: (county: string | null) => void;
+  onOpenIntake?: () => void;
 };
 
 export default function JurisdictionBar({
@@ -32,6 +33,7 @@ export default function JurisdictionBar({
   autoSwitched = false,
   onChangeJurisdiction,
   onChangeCounty,
+  onOpenIntake,
 }: JurisdictionBarProps) {
   const [jurOpen, setJurOpen] = useState(false);
   const [jurSearch, setJurSearch] = useState("");
@@ -270,6 +272,18 @@ export default function JurisdictionBar({
         <span className="rounded-full border border-border/70 bg-muted/60 px-2 py-0.5 text-[11px] text-muted-foreground">
           Auto-switched
         </span>
+      )}
+
+      {onOpenIntake && (
+        <button
+          type="button"
+          onClick={onOpenIntake}
+          aria-label="Check document pack"
+          className="inline-flex h-7 items-center gap-1.5 rounded-full border border-border bg-card px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring sm:ml-auto"
+        >
+          <FileCheck2 className="h-3.5 w-3.5 shrink-0" />
+          <span>Check files</span>
+        </button>
       )}
     </div>
   );

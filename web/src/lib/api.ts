@@ -227,6 +227,105 @@ function sampleResultFor(question: string): RunResult | null {
  * polled for and every tick is reported; without a server the same stages are played against the
  * sample corpus, so the workspace behaves the same way in a preview.
  */
+export type IntakeDocumentInput = {
+  doc_id: string;
+  source_tier: string;
+  format?: string;
+  declared_jurisdiction?: string | null;
+  expected_identifier?: string | null;
+  effective_from?: string | null;
+  effective_to?: string | null;
+  topic_key?: string | null;
+  rule_value?: string | null;
+  text: string;
+  quoted_spans?: Array<{ char_start: number; char_end: number; raw_quote: string }>;
+};
+
+export type IntakeCheckReport = {
+  as_of: string | null;
+  summary: {
+    total: number;
+    accepted: number;
+    quarantined: number;
+    governing: number;
+    superseded: number;
+    conflicts: number;
+  };
+  accepted: Array<{
+    doc_id: string;
+    source_tier: string;
+    authority_rank: number;
+    declared_jurisdiction?: string | null;
+    effective_from?: string | null;
+    effective_to?: string | null;
+    topic_key?: string | null;
+    rule_value?: string | null;
+    preview: string;
+  }>;
+  quarantined: Array<{
+    doc_id: string;
+    source_tier: string;
+    reasons: string[];
+    preview: string;
+  }>;
+  governing: Array<{
+    topic_key: string;
+    doc_id: string;
+    source_tier: string;
+    authority_rank: number;
+    effective_from?: string | null;
+    effective_to?: string | null;
+    rule_value?: string | null;
+    preview: string;
+  }>;
+  superseded: Array<{
+    topic_key: string;
+    superseded_id: string;
+    superseded_by: string;
+  }>;
+  conflicts: Array<{
+    topic_key: string;
+    official_id: string;
+    conflicting_id: string;
+    official_value: string;
+    conflicting_value: string;
+    reason: string;
+  }>;
+};
+
+export type SampleIntakeBundle = {
+  bundle_id?: string;
+  description?: string;
+  documents: IntakeDocumentInput[];
+};
+
+export async function checkIntakeBundle(payload: {
+  documents: IntakeDocumentInput[];
+  as_of?: string | null;
+  declared_jurisdiction?: string | null;
+  expected_identifier?: string | null;
+}): Promise<IntakeCheckReport> {
+  const response = await fetch("/api/intake/check", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data = (await response.json().catch(() => null)) as (IntakeCheckReport & { error?: string }) | null;
+  if (!response.ok || !data) {
+    throw new Error(data?.error?.trim() || "Could not check those files right now. Please try again.");
+  }
+  return data;
+}
+
+export async function loadSampleIntakeBundle(): Promise<SampleIntakeBundle> {
+  const response = await fetch("/api/intake/sample-bundle", { cache: "no-store" });
+  const data = (await response.json().catch(() => null)) as (SampleIntakeBundle & { error?: string }) | null;
+  if (!response.ok || !data?.documents?.length) {
+    throw new Error(data?.error?.trim() || "Sample pack is unavailable right now.");
+  }
+  return data;
+}
+
 let jurCountsCache: Record<string, number> | null = null;
 
 /** Live authority counts per jurisdiction from `/api/stack`, cached for the session. */
