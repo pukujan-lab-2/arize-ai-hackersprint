@@ -14,6 +14,7 @@ export type Citation = {
   passage?: string;
   origin_text?: string;
   url?: string;
+  jurisdiction?: string | null;
   /** The metadata fields the record does not carry, named so the page can say which is missing. */
   missing?: string[];
 };
@@ -220,6 +221,142 @@ const CAP: Record<string, [number, number]> = {
   wisconsin: [43.075, -89.384],
   wyoming: [41.14, -104.82],
 };
+
+/** Two-digit U.S. Census FIPS codes for every state and D.C., used to light up the matching county grid on the map. */
+export const STATE_FIPS: Record<string, string> = {
+  alabama: "01",
+  alaska: "02",
+  arizona: "04",
+  arkansas: "05",
+  california: "06",
+  colorado: "08",
+  connecticut: "09",
+  delaware: "10",
+  "district of columbia": "11",
+  florida: "12",
+  georgia: "13",
+  hawaii: "15",
+  idaho: "16",
+  illinois: "17",
+  indiana: "18",
+  iowa: "19",
+  kansas: "20",
+  kentucky: "21",
+  louisiana: "22",
+  maine: "23",
+  maryland: "24",
+  massachusetts: "25",
+  michigan: "26",
+  minnesota: "27",
+  mississippi: "28",
+  missouri: "29",
+  montana: "30",
+  nebraska: "31",
+  nevada: "32",
+  "new hampshire": "33",
+  "new jersey": "34",
+  "new mexico": "35",
+  "new york": "36",
+  "north carolina": "37",
+  "north dakota": "38",
+  ohio: "39",
+  oklahoma: "40",
+  oregon: "41",
+  pennsylvania: "42",
+  "rhode island": "44",
+  "south carolina": "45",
+  "south dakota": "46",
+  tennessee: "47",
+  texas: "48",
+  utah: "49",
+  vermont: "50",
+  virginia: "51",
+  washington: "53",
+  "west virginia": "54",
+  wisconsin: "55",
+  wyoming: "56",
+};
+
+/** Jurisdiction codes (`us-co`, `us-ok`, …) mapped to Census state FIPS codes. */
+export const JURISDICTION_FIPS: Record<string, string> = {
+  "us-al": "01",
+  "us-ak": "02",
+  "us-az": "04",
+  "us-ar": "05",
+  "us-ca": "06",
+  "us-co": "08",
+  "us-ct": "09",
+  "us-de": "10",
+  "us-dc": "11",
+  "us-fl": "12",
+  "us-ga": "13",
+  "us-hi": "15",
+  "us-id": "16",
+  "us-il": "17",
+  "us-in": "18",
+  "us-ia": "19",
+  "us-ks": "20",
+  "us-ky": "21",
+  "us-la": "22",
+  "us-me": "23",
+  "us-md": "24",
+  "us-ma": "25",
+  "us-mi": "26",
+  "us-mn": "27",
+  "us-ms": "28",
+  "us-mo": "29",
+  "us-mt": "30",
+  "us-ne": "31",
+  "us-nv": "32",
+  "us-nh": "33",
+  "us-nj": "34",
+  "us-nm": "35",
+  "us-ny": "36",
+  "us-nc": "37",
+  "us-nd": "38",
+  "us-oh": "39",
+  "us-ok": "40",
+  "us-or": "41",
+  "us-pa": "42",
+  "us-ri": "44",
+  "us-sc": "45",
+  "us-sd": "46",
+  "us-tn": "47",
+  "us-tx": "48",
+  "us-ut": "49",
+  "us-vt": "50",
+  "us-va": "51",
+  "us-wa": "53",
+  "us-wv": "54",
+  "us-wi": "55",
+  "us-wy": "56",
+};
+
+/** Census FIPS code for a state jurisdiction code (`us-ok` → `"40"`), or `null` for Federal/Auto. */
+export function fipsForJurisdiction(code?: string | null): string | null {
+  if (!code) return null;
+  const norm = code.trim().toLowerCase();
+  if (!norm || norm === "auto" || norm === "us" || norm.startsWith("us-fed-")) return null;
+  return JURISDICTION_FIPS[norm] ?? null;
+}
+
+/** Census state FIPS code for a citation's state court/statute, or `null` for federal authorities. */
+export function stateFipsOf(citation: Citation): string | null {
+  const fromCode = fipsForJurisdiction(citation.jurisdiction);
+  if (fromCode) return fromCode;
+  const loc = locate(citation);
+  if (loc.cat === "federal") return null;
+  if (loc.key === "capitol" || loc.key === "denver") return "08";
+  if (loc.key.startsWith("c:")) {
+    const parts = loc.key.split(":");
+    if (parts.length === 2) return "08";
+    if (parts.length >= 3) return STATE_FIPS[parts[1]] ?? null;
+  }
+  if (loc.key.startsWith("st:")) {
+    return STATE_FIPS[loc.key.slice(3)] ?? null;
+  }
+  return null;
+}
 
 const CIRC: Record<string, [number, number, string]> = {
   first: [42.352, -71.05, "1st Cir. (Boston)"],

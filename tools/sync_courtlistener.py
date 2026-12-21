@@ -185,8 +185,25 @@ def _fetch_atom_feed(url: str, timeout: int = 25, retries: int = 2) -> str:
     raise last_err  # type: ignore[misc]
 
 
-def write_recent_opinions(records: list[dict], court: str, base: str, ws: str, key: str, source_prefix: str = "opinions") -> int:
-    """Idempotently write recent CourtListener Atom opinions into Octo `legal_graph`."""
+def write_recent_opinions(
+    records: list[dict],
+    court: str,
+    base: str,
+    ws: str,
+    key: str,
+    source_prefix: str = "opinions",
+    allow_snippets: bool = False,
+    min_body_len: int = 400,
+) -> int:
+    """Idempotently write recent CourtListener Atom opinions into Octo `legal_graph`.
+
+    By default skips short search-preview snippets (`< min_body_len` chars) so Atom teasers never overwrite
+    or pollute full-length opinions unless `allow_snippets=True`.
+    """
+    filtered = records if allow_snippets else [r for r in records if len(str(r.get("body") or "")) >= min_body_len]
+    if not filtered:
+        return 0
+    records = filtered
     ensure_tables(base, ws, key)
     newest = max((r["decided_on"] for r in records), default="")
     for rec in records:
@@ -401,6 +418,7 @@ def main(argv=None) -> int:
     ap.add_argument("--query", default="", help="optional CourtListener search query filter (e.g. 'search warrant')")
     ap.add_argument("--sleep", type=float, default=0.35, help="seconds to pause between Atom feed requests")
     ap.add_argument("--limit", type=int, default=0)
+    ap.add_argument("--allow-snippets", action="store_true", help="allow writing short <400-char Atom preview snippets")
     mode = ap.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--apply", action="store_true")
@@ -458,8 +476,10 @@ def main(argv=None) -> int:
                 for r in recs[:3]:
                     print(f"  {r['decided_on']} | {r['case_name'][:72]}")
             else:
-                n = write_recent_opinions(recs, court, base, ws, key, source_prefix=prefix)
-                print(f"synced {n} {prefix} opinions for {court} (newest={newest})", flush=True)
+                n = write_recent_opinions(recs, court, base, ws, key, source_prefix=prefix, allow_snippets=args.allow_snippets)
+                skipped = len(recs) - n
+                extra = f" (skipped {skipped} short snippet(s))" if skipped else ""
+                print(f"synced {n} {prefix} opinions for {court} (newest={newest}){extra}", flush=True)
     return 0
 
 

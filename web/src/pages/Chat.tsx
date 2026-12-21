@@ -640,6 +640,7 @@ export default function Chat() {
                 <CitationMap
                   citations={mapTurn.result.citations}
                   edges={mapTurn.result.edges}
+                  jurisdiction={mapTurn.result.jurisdiction?.jurisdiction ?? jurisdiction}
                   focus={tour.active ? tour.current?.place ?? null : place?.key ?? null}
                   walking={tour.active}
                   inset={sidePanel ? 0 : sheetH}
