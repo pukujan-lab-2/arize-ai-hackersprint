@@ -501,6 +501,13 @@ def write_statutes_to_octo(records: list[dict], jur_code: str, base: str, ws: st
     """Batch-upsert `node:statute` records into Octo `legal_graph`."""
     if not records:
         return 0, 0
+    # Deduplicate by work_id (keep newest decided_on) so PostgreSQL ON CONFLICT never hits one row twice in a batch.
+    by_wid: dict[str, dict] = {}
+    for rec in records:
+        wid = rec["work_id"]
+        if wid not in by_wid or str(rec.get("decided_on") or "") >= str(by_wid[wid].get("decided_on") or ""):
+            by_wid[wid] = rec
+    records = list(by_wid.values())
     total_w = 0
     total_c = 0
     for i in range(0, len(records), batch_size):
