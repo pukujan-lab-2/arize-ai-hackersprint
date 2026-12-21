@@ -20,7 +20,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import workerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url";
 import { Box, LocateFixed } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { arcType, locate, type Citation, type Edge } from "@/lib/citations";
+import { arcType, fipsForJurisdiction, locate, stateFipsOf, type Citation, type Edge } from "@/lib/citations";
 import { spreadPins, type AuthorityPin } from "@/lib/pinLayout";
 import { ARC_COLORS, CATEGORY_COLORS, CONTEXT_COLORS, GROUND } from "@/map/palette";
 import { cn } from "@/lib/utils";
@@ -35,9 +35,6 @@ type Pin = AuthorityPin;
 /** The whole country, the frame every walk starts from and every empty answer rests on. */
 const US_CENTER: [number, number] = [-97.5, 38.8];
 const US_ZOOM = 3.4;
-
-/** Colorado, low enough that the state sits in the middle of the pane before the pins are fitted. */
-const CENTER: [number, number] = [-105.55, 39.0];
 
 /** How steeply the camera leans while the tour flies, and when the reader asks for the tilt. */
 const TILT = 52;
@@ -150,47 +147,26 @@ const basemap = (): maplibregl.StyleSpecification => ({
 });
 
 /**
- * The counties. Only Colorado is kept, so the map is Colorado's map: the fill lifts the state a step
- * above the land, the dashed lines divide it, and each county carries its name once the camera is close.
- * The Census's own boundaries are public domain, keyless, and served over a CDN.
+ * The counties. The full U.S. Census file is fetched once and cached; whichever state(s) belong to the
+ * current answer (or chosen jurisdiction) are highlighted with a subtle fill, dashed county lines, and labels.
  */
 const COUNTY_URL = "https://cdn.jsdelivr.net/gh/plotly/datasets@master/geojson-counties-fips.json";
-const COUNTY_SOURCE = "co-counties";
-const COUNTY_FILL = "co-fill";
-const COUNTY_EDGE = "co-edge";
-const COUNTY_LINE = "co-county-line";
-const COUNTY_NAME = "co-county-name";
+const COUNTY_SOURCE = "active-counties";
+const COUNTY_FILL = "active-county-fill";
+const COUNTY_EDGE = "active-county-edge";
+const COUNTY_LINE = "active-county-line";
+const COUNTY_NAME = "active-county-name";
 
-/**
- * Colorado's own bounds, in lng/lat. An authority outside them — the U.S. Code, a circuit court, the
- * Supreme Court — is real and worth a pin, but fitting the camera to it as well drags the whole state
- * down to a smudge in the middle of the country, where nothing can be read. So the camera fits the
- * state's own authorities, and the out-of-state ones are a pan away.
- */
-const CO_BOUNDS: [number, number, number, number] = [-109.1, 36.9, -102.0, 41.1];
+/** One download for the whole page: every mount, state switch, and style reload reuses the same promise. */
+let allCounties: Promise<GeoJSON.FeatureCollection | null> | null = null;
 
-const inColorado = (pin: Pin) =>
-  pin.lngLat[0] >= CO_BOUNDS[0] &&
-  pin.lngLat[0] <= CO_BOUNDS[2] &&
-  pin.lngLat[1] >= CO_BOUNDS[1] &&
-  pin.lngLat[1] <= CO_BOUNDS[3];
-
-/** One download for the whole page: every mount, and every style reload, reads the same promise. */
-let counties: Promise<GeoJSON.FeatureCollection | null> | null = null;
-
-function coloradoCounties(): Promise<GeoJSON.FeatureCollection | null> {
-  if (counties) return counties;
-  counties = fetch(COUNTY_URL)
+function allUsCounties(): Promise<GeoJSON.FeatureCollection | null> {
+  if (allCounties) return allCounties;
+  allCounties = fetch(COUNTY_URL)
     .then((response) => (response.ok ? (response.json() as Promise<GeoJSON.FeatureCollection>) : null))
-    .then((all) => {
-      if (!all?.features) return null;
-      const features = all.features.filter(
-        (feature) => String((feature.properties as { STATE?: string } | null)?.STATE) === "08",
-      );
-      return features.length ? ({ type: "FeatureCollection", features } as GeoJSON.FeatureCollection) : null;
-    })
+    .then((all) => (all?.features?.length ? all : null))
     .catch(() => null);
-  return counties;
+  return allCounties;
 }
 
 const TRAIL = "trail";
@@ -275,6 +251,7 @@ const glow = (color: string) => `0 0 0 4px ${color}33, 0 0 18px 2px ${color}99`;
 export default function CitationMap({
   citations = NONE,
   edges = NONE,
+  jurisdiction = null,
   focus = null,
   trail = NONE,
   walking = false,
@@ -284,6 +261,8 @@ export default function CitationMap({
 }: {
   citations?: Citation[];
   edges?: Edge[];
+  /** Optional active jurisdiction code (e.g. `us-ok`) used when no state pin resolves a county grid. */
+  jurisdiction?: string | null;
   /** The place the tour is on, so the camera follows the voice. Null fits every authority. */
   focus?: string | null;
   /** The places the tour has walked so far, in order, so the graph shows its own traversal. */
@@ -316,6 +295,19 @@ export default function CitationMap({
 
   const pins = useMemo(() => spreadPins(citations), [citations]);
 
+  const activeStateFips = useMemo(() => {
+    const found = new Set<string>();
+    for (const citation of citations) {
+      const fips = stateFipsOf(citation);
+      if (fips) found.add(fips);
+    }
+    if (!found.size) {
+      const fallback = fipsForJurisdiction(jurisdiction);
+      if (fallback) found.add(fallback);
+    }
+    return [...found].sort();
+  }, [citations, jurisdiction]);
+
   const fit = useCallback(() => {
     const map = mapRef.current;
     if (!map) return;
@@ -324,13 +316,14 @@ export default function CitationMap({
       map.easeTo({ center: US_CENTER, zoom: US_ZOOM, pitch: 0, duration });
       return;
     }
-    // Fit the state's own authorities; a lone federal pin in Washington does not get to decide the scale.
-    const home = pins.filter(inColorado);
-    const targets = home.length ? home : pins;
+    // Fit the state's own authorities; a lone federal pin in Washington does not drag the whole state down to a dot.
+    const statePins = pins.filter((pin) => pin.loc.cat !== "federal");
+    const targets = statePins.length ? statePins : pins;
     if (targets.length === 1) {
+      const single = targets[0];
       map.easeTo({
-        center: targets[0].lngLat,
-        zoom: 9.2,
+        center: single.lngLat,
+        zoom: single.loc.cat === "county" ? 9.2 : single.loc.cat === "federal" ? 6.2 : 7.5,
         pitch: 0,
         padding: { top: 24, left: 24, right: 24, bottom: insetRef.current },
         duration,
@@ -358,8 +351,8 @@ export default function CitationMap({
       map = new maplibregl.Map({
         container: element,
         style: basemap(),
-        center: CENTER,
-        zoom: 6,
+        center: US_CENTER,
+        zoom: US_ZOOM,
         minZoom: 2.6,
         maxZoom: 16,
         maxPitch: 62,
@@ -401,15 +394,20 @@ export default function CitationMap({
     };
   }, []);
 
-  // The counties: Colorado lifted off the land, outlined, divided and named. The outline of the state
-  // falls out of the counties for free, because the outer edges of every county together are the state.
+  // The counties: whichever state(s) appear in the answer are lifted off the land, outlined, divided, and named.
+  // Purely federal answers leave the county overlay empty so no unrelated state lights up.
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
     let live = true;
-    void coloradoCounties().then((data) => {
-      if (!live || !data || !mapRef.current) return;
-      if (!map.getSource(COUNTY_SOURCE)) map.addSource(COUNTY_SOURCE, { type: "geojson", data });
+    const activeSet = new Set(activeStateFips);
+    const updateData = (data: GeoJSON.FeatureCollection) => {
+      const existing = map.getSource(COUNTY_SOURCE) as maplibregl.GeoJSONSource | undefined;
+      if (existing) {
+        existing.setData(data);
+        return;
+      }
+      map.addSource(COUNTY_SOURCE, { type: "geojson", data });
       // The counties belong under the citation links and the walked path, not over them, so they are
       // inserted beneath the links layer rather than simply appended.
       const before = map.getLayer("links-glow") ? "links-glow" : map.getLayer("links") ? "links" : undefined;
@@ -440,8 +438,7 @@ export default function CitationMap({
           before,
         );
       }
-      // A soft halo on the state's whole edge: the county edges drawn thick and blurred under a crisp
-      // line, so Colorado glows faintly against the dark land.
+      // A soft halo on the state's whole edge so the active state glows faintly against the dark land.
       if (!map.getLayer(COUNTY_EDGE)) {
         map.addLayer(
           {
@@ -484,11 +481,24 @@ export default function CitationMap({
           before,
         );
       }
+    };
+    if (!activeSet.size) {
+      updateData({ type: "FeatureCollection", features: [] });
+      return () => {
+        live = false;
+      };
+    }
+    void allUsCounties().then((all) => {
+      if (!live || !all || !mapRef.current) return;
+      const features = all.features.filter((feature) =>
+        activeSet.has(String((feature.properties as { STATE?: string } | null)?.STATE ?? "").padStart(2, "0")),
+      );
+      updateData({ type: "FeatureCollection", features });
     });
     return () => {
       live = false;
     };
-  }, [ready]);
+  }, [ready, activeStateFips]);
 
   // At the scale of a country the pins land on top of one another, so those that would overlap on
   // screen share one numbered pin and the rest are hidden until the camera is close enough to part them.
@@ -788,7 +798,7 @@ export default function CitationMap({
       if (token !== flight.current) return;
       const options = {
         center: pin.lngLat,
-        zoom: inColorado(pin) ? 9.2 : 6.3,
+        zoom: pin.loc.cat === "county" ? 9.2 : pin.loc.cat === "federal" ? 6.3 : 7.8,
         pitch: calm ? 0 : TILT,
         bearing: 0,
         padding: { top: 24, left: 24, right: 24, bottom: insetRef.current },

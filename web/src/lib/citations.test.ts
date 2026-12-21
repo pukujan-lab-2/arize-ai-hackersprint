@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { locate } from "./citations";
+import { fipsForJurisdiction, locate, stateFipsOf } from "./citations";
 
 describe("locate", () => {
   it("keeps Colorado county and judicial district resolution", () => {
@@ -56,5 +56,28 @@ describe("locate", () => {
     expect(locate({ id: "28 U.S.C. § 1332", title: "Diversity of citizenship", type: "statute" }).cat).toBe("federal");
     expect(locate({ id: "16 C.F.R. § 312.5", title: "Parental consent", type: "regulation" }).cat).toBe("federal");
     expect(locate({ id: "Doe v. Roe", court: "U.S. District Court for the Northern District of California" }).cat).toBe("federal");
+  });
+});
+
+describe("stateFipsOf", () => {
+  it("maps state jurisdiction codes and pins to the matching Census state FIPS code", () => {
+    expect(fipsForJurisdiction("us-ok")).toBe("40");
+    expect(fipsForJurisdiction("us-tx")).toBe("48");
+    expect(fipsForJurisdiction("us-co")).toBe("08");
+    expect(fipsForJurisdiction("us")).toBeNull();
+    expect(fipsForJurisdiction("us-fed-10")).toBeNull();
+
+    expect(stateFipsOf({ id: "Adams v. State", court: "Supreme Court of Oklahoma", jurisdiction: "us-ok" })).toBe("40");
+    expect(stateFipsOf({ id: "Hughey v. Co.", court: "Texas Supreme Court" })).toBe("48");
+    expect(stateFipsOf({ id: "C.R.S. § 18-12-204", type: "statute" })).toBe("08");
+    expect(
+      stateFipsOf({
+        id: "State v. Hyde",
+        court: "Supreme Court of Oklahoma",
+        passage: "Appeal from Osage County District Court.",
+      }),
+    ).toBe("40");
+    expect(stateFipsOf({ id: "Doe v. Roe", court: "Supreme Court of the United States" })).toBeNull();
+    expect(stateFipsOf({ id: "12 C.F.R. § 1006.18", type: "regulation", jurisdiction: "us" })).toBeNull();
   });
 });
