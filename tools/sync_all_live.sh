@@ -61,7 +61,11 @@ echo "[sync] 1/4 CourtListener court hierarchy"
 python3 tools/sync_courtlistener.py --sync-courts --apply
 
 echo "[sync] 2/4 CourtListener recent opinions (10 states + Federal circuits)"
-python3 tools/sync_courtlistener.py --sync-recent-opinions --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
+if [ -n "${COURTLISTENER_API_TOKEN:-}" ]; then
+  python3 tools/sync_courtlistener.py --sync-v4-opinions --delta-days 14 --per-court 10 --sleep 0.2 --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
+else
+  python3 tools/sync_courtlistener.py --sync-recent-opinions --courts colo,coloctapp,utah,utahctapp,wyo,nm,nmctapp,kan,kanctapp,okla,oklacivapp,oklacrimapp,cal,calctapp,ny,nyappdiv,tex,texcrimapp,texapp,fla,fladistctapp,scotus,ca2,ca5,ca9,ca10,ca11 --apply
+fi
 
 echo "[sync] 3/4 Official Federal eCFR regulations"
 for spec in "27:478" "27:479" "12:1005" "12:1006" "16:312" "16:314" "29:541" "29:1604" "29:1630"; do
